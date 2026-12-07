@@ -133,12 +133,15 @@ test('Expected Value (EV) from win-rate & spread + 12:00 PM final subscription d
   const ics = Engine.buildLotteryCalendarICS([sampleStock], { accountCount: 1 });
   assert.ok(ics.includes('DTSTART;TZID=Asia/Taipei:20261209T120000'));
   assert.ok(ics.includes('DTEND;TZID=Asia/Taipei:20261209T123000'));
+  assert.ok(ics.includes('URL:https://manufacturer33.github.io/stock-lottery/'));
   assert.ok(ics.includes('BEGIN:VALARM'));
   assert.ok(ics.includes('TRIGGER:PT0S'));
+  assert.ok(ics.includes('查看即時價差：https://manufacturer33.github.io/stock-lottery/'));
 
   const gcal = Engine.buildGoogleCalendarUrl(sampleStock, 1);
   assert.ok(gcal.includes('dates=20261209T120000%2F20261209T123000'));
   assert.ok(gcal.includes('ctz=Asia%2FTaipei'));
+  assert.ok(gcal.includes('manufacturer33.github.io%2Fstock-lottery%2F'));
 });
 
 test('Per-10k capital efficiency (每萬元本金效率) and portfolio relay boost', () => {
