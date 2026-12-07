@@ -89,8 +89,8 @@
                 <option value="conservative">極端保守（假設每檔皆中籤）</option>
               </select>
             </label>
-            <button id="btn-export-ics" type="button" class="btn btn-soft btn-sm" title="匯出 iCalendar (.ics)，於每檔股票最後申購日中午 12:00 發送推播通知">
-              📅 匯出行事曆 (.ics｜最後申購日 12:00 通知)
+            <button id="btn-open-calendar" type="button" class="btn btn-primary btn-sm" title="將已勾選的所有股票一次加入行事曆（最後申購日中午 12:00 通知，附即時查詢網址）">
+              📅 勾選一起加行事曆 (<span id="cal-btn-count">0</span> 檔)
             </button>
           </div>
         </div>
@@ -538,7 +538,10 @@
           <span class="val" id="sticky-tracks">0 套</span>
         </div>
       </div>
-      <div style="display: flex; gap: 0.5rem;">
+      <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <button id="btn-sticky-calendar" type="button" class="btn btn-soft btn-sm">
+          📅 一起加行事曆 (<span id="sticky-cal-count">0</span>)
+        </button>
         <button id="btn-scroll-planner" type="button" class="btn btn-primary btn-sm">
           ↑ 查看排程甘特圖
         </button>
@@ -548,6 +551,56 @@
       </div>
     </div>
   </aside>
+
+  <!-- Batch Add to Calendar Modal -->
+  <div id="calendar-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cal-modal-title" hidden>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="cal-modal-title">📅 勾選股票一起加行事曆</h2>
+          <p class="modal-sub" id="cal-modal-sub">已自動依「最後申購日」合併為中午 12:00 推播提醒，並附上即時查詢網址</p>
+        </div>
+        <button id="btn-close-cal-modal" type="button" class="modal-close-btn" aria-label="關閉視窗">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="cal-section cal-section-primary">
+          <div class="cal-section-head">
+            <span class="cal-step-badge">方式一・推薦</span>
+            <h3>所有勾選股票一鍵匯入（跨日期一次完成）</h3>
+          </div>
+          <p class="cal-section-desc">
+            下載單一 <code>.ics</code> 合併行事曆檔（含所有勾選標的之最後申購日 12:00 推播提醒、抽籤日、撥券日與本站連結）。
+            <strong>Apple 行事曆 / Outlook / 手機</strong>點一下直接全部匯入；<strong>Google 行事曆</strong>請點右側匯入連結上傳此檔。
+          </p>
+          <div class="cal-action-row">
+            <button id="btn-download-batch-ics" type="button" class="btn btn-primary">
+              ⬇ 一鍵下載全部合併檔 (.ics｜<span id="cal-modal-ics-count">0</span> 檔)
+            </button>
+            <a href="https://calendar.google.com/calendar/u/0/r/settings/export" target="_blank" rel="noopener" class="btn btn-soft">
+              ↗ 前往 Google 行事曆匯入頁
+            </a>
+          </div>
+        </div>
+
+        <div class="cal-section">
+          <div class="cal-section-head">
+            <span class="cal-step-badge">方式二・免下載</span>
+            <h3>直接加入 Google 行事曆（同最後申購日已自動合併）</h3>
+          </div>
+          <p class="cal-section-desc" id="cal-gcal-hint">
+            同一天截止的股票已打包成同一則中午 12:00 提醒，不必每一檔分開點：
+          </p>
+          <div id="cal-google-groups" class="cal-groups-list"></div>
+        </div>
+
+        <div class="cal-url-footer">
+          每則行事曆通知皆已自動附帶即時查詢連結：
+          <a href="https://manufacturer33.github.io/stock-lottery/" target="_blank" rel="noopener" class="mono">https://manufacturer33.github.io/stock-lottery/</a>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="/lib/lotteryEngine.js"></script>
   <script src="/app.js"></script>

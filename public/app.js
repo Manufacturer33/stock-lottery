@@ -457,7 +457,6 @@
       const winMetaHtml = buildWinCellMetaHtml(s);
       const evCellHtml = buildEvCellHtml(s);
       const effCellHtml = buildEffCellHtml(s);
-      const gcalUrl = !s.isCancelled ? LotteryEngine.buildGoogleCalendarUrl(s, state.accountCount) : null;
 
       const leadLabel = state.depositLeadDays === 0 ? '扣款日' : `扣前${state.depositLeadDays}天`;
 
@@ -551,7 +550,6 @@
             <div style="font-weight: 700; font-size: 0.9rem;">${formatCompactTWD(s.lockAmount, false)}</div>
             <div class="cell-sub">含 $20 費 + $50 郵</div>
             <div style="margin-top: 0.3rem; display: inline-flex; gap: 0.28rem; flex-wrap: wrap; justify-content: flex-end;">
-              ${gcalUrl ? `<a href="${escapeHtml(gcalUrl)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding: 0.16rem 0.42rem; font-size: 0.71rem; text-decoration: none;" title="加入 Google 行事曆（最後申購日 ${escapeHtml(s.endDate)} 中午 12:00 提醒）">📅12:00提醒</a>` : ''}
               <button type="button" class="btn btn-sm js-add-journal" data-id="${escapeHtml(s.id)}" style="padding: 0.16rem 0.45rem; font-size: 0.72rem;">
                 ＋記帳
               </button>
@@ -577,6 +575,11 @@
     const emptyEl = document.getElementById('planner-empty-state');
     const bodyEl = document.getElementById('planner-active-body');
     const stickyBar = document.getElementById('sticky-summary-bar');
+    const calBtnCountEl = document.getElementById('cal-btn-count');
+    const stickyCalCountEl = document.getElementById('sticky-cal-count');
+
+    if (calBtnCountEl) calBtnCountEl.textContent = String(selectedStocks.length);
+    if (stickyCalCountEl) stickyCalCountEl.textContent = String(selectedStocks.length);
 
     if (selectedStocks.length === 0) {
       emptyEl.hidden = false;
@@ -1030,6 +1033,76 @@
     URL.revokeObjectURL(url);
   }
 
+  /**
+   * Open Batch Add-to-Calendar Modal grouping all checked stocks by final subscription date (endDate)
+   */
+  function openCalendarModal() {
+    const selectedStocks = getComputedStocks().filter((s) => state.selectedIds.has(s.id) && !s.isCancelled);
+    if (selectedStocks.length === 0) {
+      window.alert('請先在下方清單勾選至少 1 檔股票，再一起加入行事曆！');
+      return;
+    }
+
+    const groups = LotteryEngine.groupStocksByDeadline(selectedStocks, state.accountCount);
+    const modal = document.getElementById('calendar-modal');
+    const titleEl = document.getElementById('cal-modal-title');
+    const subEl = document.getElementById('cal-modal-sub');
+    const icsCountEl = document.getElementById('cal-modal-ics-count');
+    const hintEl = document.getElementById('cal-gcal-hint');
+    const groupsEl = document.getElementById('cal-google-groups');
+
+    const acctNote = state.accountCount > 1 ? `・共 ${state.accountCount} 戶` : '';
+    titleEl.textContent = `📅 勾選股票一起加行事曆（共 ${selectedStocks.length} 檔${acctNote}）`;
+    subEl.textContent = groups.length === 1
+      ? `所有勾選標的皆於 ${groups[0].shortDate} 截止，已合併為 1 則中午 12:00 推播提醒（含即時查詢網址）`
+      : `分布於 ${groups.length} 個最後申購日，同日標的已自動合併為中午 12:00 提醒（含即時查詢網址）`;
+    icsCountEl.textContent = String(selectedStocks.length);
+
+    if (groups.length === 0) {
+      hintEl.textContent = '目前勾選的標的缺少最後申購日資訊，請改用上方 .ics 匯出或補齊日期。';
+      groupsEl.innerHTML = '';
+    } else {
+      hintEl.textContent = groups.length === 1
+        ? `您勾選的 ${selectedStocks.length} 檔股票都在同一天截止，已自動打包成 1 則提醒，點一次即可全部加入 Google 行事曆：`
+        : `您勾選的 ${selectedStocks.length} 檔股票分布於 ${groups.length} 個截止日；同日已自動合併，或直接用上方「方式一」一鍵匯入全部日期：`;
+
+      groupsEl.innerHTML = groups.map((grp) => {
+        const isPast = state.todayTW && grp.endDate < state.todayTW;
+        const pastBadge = isPast ? '<span class="cal-past-pill">已過最後申購日</span>' : '';
+        const countLabel = grp.stockCount > 1 ? `合併 ${grp.stockCount} 檔` : '1 檔';
+        const btnLabel = grp.stockCount > 1
+          ? `＋ 一次加入這 ${grp.stockCount} 檔`
+          : '＋ 加入 Google 行事曆';
+
+        return `
+          <div class="cal-group-card">
+            <div class="cal-group-info">
+              <div class="cal-group-top">
+                <span class="cal-date-pill">${escapeHtml(grp.shortDate)} 12:00 提醒</span>
+                <span class="cal-count-pill">${escapeHtml(countLabel)}</span>
+                ${pastBadge}
+              </div>
+              <div class="cal-group-stocks">${escapeHtml(grp.stockNamesSummary)}</div>
+              <div class="cal-group-meta mono">
+                最後申購日 ${escapeHtml(grp.endDate)} 13:30 截止｜該批合計需備款 ${formatTWD(grp.totalLockAmount)}
+              </div>
+            </div>
+            <a href="${escapeHtml(grp.googleCalendarUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">
+              ${escapeHtml(btnLabel)}
+            </a>
+          </div>
+        `;
+      }).join('');
+    }
+
+    modal.hidden = false;
+  }
+
+  function closeCalendarModal() {
+    const modal = document.getElementById('calendar-modal');
+    if (modal) modal.hidden = true;
+  }
+
   function updateStickyBarVisibility() {
     const stickyBar = document.getElementById('sticky-summary-bar');
     const plannerEl = document.getElementById('planner-panel');
@@ -1170,7 +1243,17 @@
       renderAll();
     });
 
-    document.getElementById('btn-export-ics').addEventListener('click', exportSelectedToICS);
+    // Batch Add to Calendar Modal (Planner header + Sticky bar + Modal controls)
+    document.getElementById('btn-open-calendar').addEventListener('click', openCalendarModal);
+    document.getElementById('btn-sticky-calendar').addEventListener('click', openCalendarModal);
+    document.getElementById('btn-download-batch-ics').addEventListener('click', exportSelectedToICS);
+    document.getElementById('btn-close-cal-modal').addEventListener('click', closeCalendarModal);
+    document.getElementById('calendar-modal').addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeCalendarModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeCalendarModal();
+    });
 
     // Filter pills & search & fee discount
     document.getElementById('status-filter-group').addEventListener('click', (e) => {

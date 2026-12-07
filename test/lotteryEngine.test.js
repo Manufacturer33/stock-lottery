@@ -266,3 +266,55 @@ test('Zero-drift break-below probability (破發機率) distinguishes narrow-spr
     expectedValue: 5, evPer10k: 0.8, breakBelowProbPct: 1.0
   }).label, '效益偏低');
 });
+
+test('Batch calendar grouping merges same-endDate stocks into consolidated 12:00 PM reminders', () => {
+  const s1 = {
+    id: '8058_2026-12-07', code: '8058', name: '耐特',
+    endDate: '2026-12-09', deductDate: '2026-12-10', drawDate: '2026-12-11',
+    refundDate: '2026-12-14', listDate: '2026-12-17', offerPrice: 59.8, lockAmount: 59870
+  };
+  const s2 = {
+    id: '4565_2026-12-08', code: '4565', name: '宏偉',
+    endDate: '2026-12-10', deductDate: '2026-12-11', drawDate: '2026-12-14',
+    refundDate: '2026-12-15', listDate: '2026-12-18', offerPrice: 72, lockAmount: 72070
+  };
+  const s3 = {
+    id: '7872_2026-12-08', code: '7872', name: '登豐',
+    endDate: '2026-12-10', deductDate: '2026-12-11', drawDate: '2026-12-14',
+    refundDate: '2026-12-15', listDate: '2026-12-18', offerPrice: 88, lockAmount: 88070
+  };
+
+  // 3 stocks across 2 unique endDates -> 2 consolidated groups (12/09 x1, 12/10 x2)
+  const groups = Engine.groupStocksByDeadline([s3, s1, s2], 2);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].endDate, '2026-12-09');
+  assert.equal(groups[0].stockCount, 1);
+  assert.equal(groups[0].totalLockAmount, 59870 * 2);
+
+  assert.equal(groups[1].endDate, '2026-12-10');
+  assert.equal(groups[1].stockCount, 2);
+  assert.equal(groups[1].totalLockAmount, (72070 + 88070) * 2);
+  assert.equal(groups[1].stockNamesSummary, '4565 宏偉、7872 登豐');
+
+  // Combined Google Calendar URL contains both stocks, 12:00 PM Asia/Taipei, and live site URL
+  const parsedUrl = new URL(groups[1].googleCalendarUrl);
+  assert.ok(parsedUrl.searchParams.get('text').includes('2檔：4565 宏偉、7872 登豐'));
+  assert.equal(parsedUrl.searchParams.get('dates'), '20261210T120000/20261210T123000');
+  assert.equal(parsedUrl.searchParams.get('ctz'), 'Asia/Taipei');
+  assert.equal(parsedUrl.searchParams.get('location'), 'https://manufacturer33.github.io/stock-lottery/');
+  assert.ok(parsedUrl.searchParams.get('details').includes('320,280'));
+  assert.ok(parsedUrl.searchParams.get('details').includes('https://manufacturer33.github.io/stock-lottery/'));
+
+  // Consolidated ICS produces exactly 2 deadline VALARMs (not 3), 2 draw events, and 2 list events
+  const ics = Engine.buildLotteryCalendarICS([s1, s2, s3], { accountCount: 2 });
+  const deadlineMatches = ics.match(/UID:sub-deadline-/g) || [];
+  const alarmMatches = ics.match(/BEGIN:VALARM/g) || [];
+  const drawMatches = ics.match(/UID:draw-/g) || [];
+  const listMatches = ics.match(/UID:list-/g) || [];
+  assert.equal(deadlineMatches.length, 2);
+  assert.equal(alarmMatches.length, 2);
+  assert.equal(drawMatches.length, 2);
+  assert.equal(listMatches.length, 2);
+  assert.ok(ics.includes('SUMMARY:[最後申購提醒] 2檔：4565 宏偉、7872 登豐'));
+  assert.ok(ics.includes('查看即時價差：https://manufacturer33.github.io/stock-lottery/'));
+});
