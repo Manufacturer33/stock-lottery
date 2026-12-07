@@ -1,0 +1,11 @@
+{
+  "name": "taiwan-stock-lottery-planner",
+  "version": "1.0.0",
+  "description": "台股公開申購（股票抽籤）即時價差、動態中籤率與多檔資金重疊接力試算平台",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "test": "node --test test/lotteryEngine.test.js"
+  }
+}

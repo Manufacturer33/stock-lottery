@@ -1,0 +1,1465 @@
+/* global LotteryEngine */
+(function () {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    THEME: 'lotcalc_theme_v1',
+    CUSTOM_STOCKS: 'lotcalc_custom_stocks_v1',
+    JOURNAL: 'lotcalc_journal_v1'
+  };
+
+  const state = {
+    todayTW: '2026-12-05',
+    holidays: ['2026-12-25', '2027-01-01'],
+    officialStocks: [],
+    customStocks: [],
+    selectedIds: new Set(),
+    priceOverrides: new Map(),     // stock.id -> number
+    applicantOverrides: new Map(), // stock.id -> number
+    filterMode: 'active_and_recent',
+    searchQuery: '',
+    maxBreakRiskPct: null,         // null (all) | 15 | 5
+    sortKey: 'none',               // 'none' | 'ev' | 'eff'
+    sortDir: 'desc',               // 'desc' | 'asc'
+    esbPriceBasis: 'latest',       // 'latest' (興櫃最後成交價) | 'avg' (興櫃加權均價)
+    feeDiscount: 0.6,
+    depositLeadDays: 1,            // 預設：扣款日前 1 天入帳
+    accountCount: 1,
+    conservativeAllWin: false,
+    journalEntries: [],
+    initializedDefaultSelection: false
+  };
+
+  // Formatters
+  const fmtInt = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
+  const fmtPrice = new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+  function formatTWD(num, showPlus = false) {
+    if (num === null || num === undefined || !Number.isFinite(num)) return '--';
+    const rounded = Math.round(num);
+    const prefix = showPlus && rounded > 0 ? '+' : '';
+    return `${prefix}NT$ ${fmtInt.format(rounded)}`;
+  }
+
+  function formatCompactTWD(num, showPlus = false) {
+    if (num === null || num === undefined || !Number.isFinite(num)) return '--';
+    const rounded = Math.round(num);
+    const sign = rounded < 0 ? '-' : (showPlus && rounded > 0 ? '+' : '');
+    return `${sign}$${fmtInt.format(Math.abs(rounded))}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // Load persisted local state
+  function loadLocalStorage() {
+    try {
+      const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME);
+      if (savedTheme === 'dark' || savedTheme === 'light') {
+        document.documentElement.setAttribute('data-theme', savedTheme);
+      }
+      const savedCustom = localStorage.getItem(STORAGE_KEYS.CUSTOM_STOCKS);
+      if (savedCustom) {
+        const parsed = JSON.parse(savedCustom);
+        if (Array.isArray(parsed)) state.customStocks = parsed;
+      }
+      const savedJournal = localStorage.getItem(STORAGE_KEYS.JOURNAL);
+      if (savedJournal) {
+        const parsedJ = JSON.parse(savedJournal);
+        if (Array.isArray(parsedJ)) state.journalEntries = parsedJ;
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function saveCustomStocks() {
+    try {
+      localStorage.setItem(STORAGE_KEYS.CUSTOM_STOCKS, JSON.stringify(state.customStocks));
+    } catch (_) {}
+  }
+
+  function saveJournal() {
+    try {
+      localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(state.journalEntries));
+    } catch (_) {}
+  }
+
+  /**
+   * Compute dynamic stock view combining official TWSE data + 興櫃 basis + user inline overrides
+   */
+  function getComputedStocks() {
+    const holidaySet = new Set(state.holidays);
+    const combinedRaw = [...state.customStocks, ...state.officialStocks];
+
+    return combinedRaw.map((raw) => {
+      const hasPriceOverride = state.priceOverrides.has(raw.id);
+      let baseMarketPrice = raw.marketPrice;
+      if (raw.isEmergingQuote) {
+        if (state.esbPriceBasis === 'avg' && raw.esbAvgPrice > 0) {
+          baseMarketPrice = raw.esbAvgPrice;
+        } else if (raw.esbLatestPrice > 0) {
+          baseMarketPrice = raw.esbLatestPrice;
+        }
+      }
+      const effectiveMarketPrice = hasPriceOverride ? state.priceOverrides.get(raw.id) : baseMarketPrice;
+
+      const hasAppOverride = state.applicantOverrides.has(raw.id);
+      const effectiveApplicants = hasAppOverride
+        ? state.applicantOverrides.get(raw.id)
+        : raw.officialApplicants;
+
+      const dates = LotteryEngine.computeSubscriptionDates(
+        {
+          startDate: raw.startDate,
+          endDate: raw.endDate,
+          drawDate: raw.drawDate,
+          listDate: raw.listDate
+        },
+        holidaySet
+      );
+
+      const depositDate = state.depositLeadDays > 0 && dates.deductDate
+        ? LotteryEngine.addCalendarDays(dates.deductDate, -state.depositLeadDays)
+        : dates.deductDate;
+      const lockDays = depositDate && dates.refundDate
+        ? Math.max(1, LotteryEngine.diffCalendarDays(depositDate, dates.refundDate))
+        : null;
+      const holdTradingDays = dates.deductDate && dates.listDate
+        ? Math.max(1, LotteryEngine.countTradingDays(dates.deductDate, dates.listDate, holidaySet))
+        : null;
+
+      const spread = LotteryEngine.calcSpreadMetrics({
+        offerPrice: raw.offerPrice,
+        marketPrice: effectiveMarketPrice,
+        subShares: raw.subShares || 1000,
+        feeDiscount: state.feeDiscount
+      });
+
+      const win = LotteryEngine.calcWinRateAndEV({
+        underwritingShares: raw.underwritingShares,
+        subShares: raw.subShares || 1000,
+        applicantCount: effectiveApplicants,
+        grossProfit: spread.grossProfit,
+        netProfit: spread.netProfit,
+        lockAmount: spread.lockAmount,
+        lockDays,
+        accountCount: state.accountCount
+      });
+
+      const risk = LotteryEngine.calcBreakBelowRisk({
+        marketPrice: effectiveMarketPrice,
+        breakEvenPrice: spread.breakEvenPrice,
+        subShares: raw.subShares || 1000,
+        winProb: win.winProb,
+        dailyVol: raw.realizedDailyVol || null,
+        volSource: raw.realizedVolSource || null,
+        holdTradingDays,
+        marketType: raw.marketType
+      });
+
+      const signal = LotteryEngine.getDecisionSignal({
+        isCancelled: raw.isCancelled,
+        hasMarketPrice: spread.hasMarketPrice,
+        spreadPct: spread.spreadPct,
+        grossProfit: spread.grossProfit,
+        expectedValue: win.expectedValue,
+        evPer10k: win.evPer10k,
+        breakBelowProbPct: risk.breakBelowProbPct
+      });
+
+      return {
+        ...raw,
+        ...dates,
+        depositDate,
+        effectiveMarketPrice,
+        hasPriceOverride,
+        effectiveApplicants,
+        hasAppOverride,
+        ...spread,
+        ...win,
+        ...risk,
+        signal
+      };
+    });
+  }
+
+  function filterStocks(allStocks) {
+    const q = state.searchQuery.trim().toLowerCase();
+    const filtered = allStocks.filter((s) => {
+      if (q) {
+        const hay = `${s.code} ${s.name} ${s.marketType || ''} ${s.underwriter || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (state.maxBreakRiskPct !== null) {
+        if (s.breakBelowProbPct !== null && s.breakBelowProbPct >= state.maxBreakRiskPct) {
+          return false;
+        }
+      }
+      if (state.filterMode === 'selected_only') {
+        return state.selectedIds.has(s.id);
+      }
+      if (state.filterMode === 'subscribable') {
+        return !s.isCancelled && (s.status === 'open' || s.status === 'upcoming' || s.isCustom);
+      }
+      if (state.filterMode === 'active_and_recent') {
+        if (s.isCustom) return true;
+        if (s.status !== 'completed') return true;
+        const daysAgo = s.drawDate ? LotteryEngine.diffCalendarDays(s.drawDate, state.todayTW) : 999;
+        return daysAgo <= 30;
+      }
+      return true;
+    });
+
+    if (state.sortKey === 'ev' || state.sortKey === 'eff') {
+      const dir = state.sortDir === 'desc' ? -1 : 1;
+      const field = state.sortKey === 'eff' ? 'evPer10k' : 'expectedValue';
+      filtered.sort((a, b) => {
+        const valA = a[field] !== null && a[field] !== undefined ? a[field] : -Infinity;
+        const valB = b[field] !== null && b[field] !== undefined ? b[field] : -Infinity;
+        if (valA === valB) return 0;
+        if (valA === -Infinity) return 1;
+        if (valB === -Infinity) return -1;
+        return (valA - valB) * dir;
+      });
+    }
+    return filtered;
+  }
+
+  function getStatusBadgeHtml(s) {
+    if (s.isCustom) return '<span class="badge badge-status-upcoming">自訂模擬</span>';
+    if (s.isCancelled) return '<span class="badge signal-cancelled">已取消</span>';
+    switch (s.status) {
+      case 'open':
+        return '<span class="badge badge-status-open">開放申購中</span>';
+      case 'upcoming':
+        return '<span class="badge badge-status-upcoming">即將申購</span>';
+      case 'pending_draw':
+        return '<span class="badge badge-status-open">待扣款/抽籤</span>';
+      case 'drawn_pending_list':
+        return '<span class="badge badge-market">已抽籤待撥券</span>';
+      default:
+        return '<span class="badge badge-status-done">已結束</span>';
+    }
+  }
+
+  function getSignalBadgeHtml(sig) {
+    return `<span class="badge signal-${sig.level}" title="${escapeHtml(sig.reason)}">${escapeHtml(sig.label)}</span>`;
+  }
+
+  function buildSpreadCellHtml(s) {
+    if (!s.hasMarketPrice) {
+      return s.isDirectKY
+        ? '<span class="cell-sub" title="外國企業第一上市依規免登錄興櫃，無興櫃市價，可輸入預估價試算">無興櫃價（可自填預估）</span>'
+        : '<span class="cell-sub">輸入市價即算價差</span>';
+    }
+    const isPos = s.spreadPct >= 0;
+    const pillCls = isPos ? 'pos' : 'neg';
+    const txtCls = isPos ? 'spread-positive' : 'spread-negative';
+    const sign = s.spreadPct > 0 ? '+' : '';
+
+    let riskBadgeHtml = '';
+    if (s.breakBelowProbPct !== null && s.breakBelowProbPct !== undefined) {
+      const icon = s.breakRiskLevel === 'high' ? '⚠ ' : '';
+      const overallText = s.overallLossProbPct !== null ? `｜中籤並破發率 ${s.overallLossProbPct}%` : '';
+      const omegaText = s.omegaRatio !== null ? `｜零漂移風報比 ${s.omegaRatio}` : '';
+      const tip = `零漂移對數常態模型（不預估漲跌方向）：以${s.volSource} 日波動 ${s.dailyVolPct}%、扣款至撥券 ${s.holdTradingDays} 交易日（期間波動 ±${s.periodVolPct}%）估算，中籤後到撥券日跌破損益兩平價機率約 ${s.breakBelowProbPct}%（若破發下行Put風險約 $${fmtInt.format(s.putRiskPerLot || 0)}${overallText}${omegaText}）`;
+      riskBadgeHtml = `<div><span class="risk-tag risk-${s.breakRiskLevel}" title="${escapeHtml(tip)}">${icon}破發 ${s.breakBelowProbPct}%</span></div>`;
+    }
+
+    return `
+      <div><span class="spread-pct-pill ${pillCls}">${sign}${s.spreadPct.toFixed(2)}%</span></div>
+      <div class="mono ${txtCls}" style="font-size: 0.79rem; margin-top: 0.18rem;">
+        帳面 ${formatCompactTWD(s.grossProfit, true)} <span class="cell-sub">(實拿 ${formatCompactTWD(s.netProfit, true)})</span>
+      </div>
+      ${riskBadgeHtml}
+    `;
+  }
+
+  function buildWinCellMetaHtml(s) {
+    if (s.winRatePct !== null) {
+      const multiNote = state.accountCount > 1 && s.multiAccountWinPct !== null
+        ? `｜${state.accountCount}戶 ${s.multiAccountWinPct.toFixed(2)}%`
+        : '';
+      return `
+        <div class="mono" style="font-weight: 700; font-size: 0.85rem; margin-top: 0.2rem;">
+          中籤率 ${s.winRatePct}%
+        </div>
+        <div class="cell-sub">共 ${fmtInt.format(s.quotaCount)} 籤${multiNote}</div>
+      `;
+    }
+    return `<div class="cell-sub">共 ${fmtInt.format(s.quotaCount)} 籤｜輸入人數算中籤率</div>`;
+  }
+
+  function buildEvCellHtml(s) {
+    if (s.expectedValue !== null && s.expectedValue !== undefined) {
+      const isPos = s.expectedValue >= 0;
+      const isHighRiskTrap = isPos && s.breakRiskLevel === 'high';
+      const pillCls = isHighRiskTrap ? 'warn' : (isPos ? 'pos' : 'neg');
+      const warnIcon = isHighRiskTrap ? ' ⚠' : '';
+      const grossLine = s.grossExpectedValue !== null && s.grossExpectedValue !== undefined
+        ? `<div class="cell-sub" title="純價差期望值 = 中籤率 × 帳面價差 - $20 手續費">價差EV ${formatCompactTWD(s.grossExpectedValue, true)}</div>`
+        : '';
+      const omegaLine = s.omegaRatio !== null && s.omegaRatio !== undefined
+        ? `<div class="cell-sub" title="零漂移風報比 = 期望獲利 ÷ (中籤破發下行風險 + $20 處理費)">風報比 ${s.omegaRatio}x</div>`
+        : (s.breakEvenApplicants && s.breakEvenApplicants > 0
+            ? `<div class="cell-sub" title="申購人數低於此門檻時，單次期望值為正">兩平 &le; ${(s.breakEvenApplicants / 10000).toFixed(1)}萬人</div>`
+            : '');
+      const titleTip = isHighRiskTrap
+        ? `⚠ 注意：帳面期望值受超高中籤率放大，但中籤破發機率高達 ${s.breakBelowProbPct}%（扣款至撥券 ${s.holdTradingDays} 交易日）`
+        : '實拿期望值 = 中籤率 × 扣稅費實拿淨利 - 未中籤率 × $20';
+      return `
+        <div><span class="spread-pct-pill ${pillCls}" title="${escapeHtml(titleTip)}">${formatCompactTWD(s.expectedValue, true)}${warnIcon}</span></div>
+        ${grossLine}
+        ${omegaLine}
+      `;
+    }
+    if (!s.hasMarketPrice) {
+      return '<span class="cell-sub">待輸入市價</span>';
+    }
+    if (s.breakEvenApplicants && s.breakEvenApplicants > 0) {
+      return `
+        <span class="cell-sub">待輸入人數</span>
+        <div class="cell-sub">兩平 &le; ${(s.breakEvenApplicants / 10000).toFixed(1)}萬人</div>
+      `;
+    }
+    return '<span class="cell-sub">--</span>';
+  }
+
+  function buildEffCellHtml(s) {
+    if (s.evPer10k !== null && s.evPer10k !== undefined) {
+      const isPos = s.evPer10k >= 0;
+      const isHighRiskTrap = isPos && s.breakRiskLevel === 'high';
+      const pillCls = isHighRiskTrap ? 'warn' : (isPos ? 'pos' : 'neg');
+      const warnIcon = isHighRiskTrap ? ' ⚠' : '';
+      const sign = s.evPer10k > 0 ? '+' : (s.evPer10k < 0 ? '-' : '');
+      const absEff = Math.abs(s.evPer10k).toFixed(1);
+      const retSign = s.evCapitalReturnPct > 0 ? '+' : '';
+      const retLine = isHighRiskTrap && s.overallLossProbPct !== null
+        ? `<div class="cell-sub" style="color: var(--overlap-color); font-weight: 600;">中籤破發率 ${s.overallLossProbPct}%</div>`
+        : (s.evCapitalReturnPct !== null && s.evCapitalReturnPct !== undefined
+            ? `<div class="cell-sub">資金率 ${retSign}${s.evCapitalReturnPct.toFixed(2)}%</div>`
+            : '');
+      const annLine = s.annualizedEvPct !== null && s.annualizedEvPct !== undefined && s.lockDays
+        ? `<div class="cell-sub" title="假設本金從入帳截止日鎖定至退款日共 ${s.lockDays} 天的換算年化期望報酬率">鎖${s.lockDays}天・年化${s.annualizedEvPct > 0 ? '+' : ''}${s.annualizedEvPct}%</div>`
+        : '';
+      const tip = isHighRiskTrap
+        ? `⚠ 高破發警告：雖每萬元效率帳面達 ${sign}$${absEff}/萬，但中籤破發機率高達 ${s.breakBelowProbPct}%（整體實質賠錢機率 ${s.overallLossProbPct}%）`
+        : '每投入 NT$10,000 扣款本金所創造的單次期望值';
+      return `
+        <div><span class="spread-pct-pill ${pillCls}" title="${escapeHtml(tip)}">${sign}$${absEff}/萬${warnIcon}</span></div>
+        ${retLine}
+        ${annLine}
+      `;
+    }
+    if (!s.hasMarketPrice) {
+      return '<span class="cell-sub">待輸入市價</span>';
+    }
+    return '<span class="cell-sub">待輸入人數</span>';
+  }
+
+  /**
+   * Render Main Stock Table
+   */
+  function renderTable(allStocks) {
+    const tbody = document.getElementById('lottery-tbody');
+    const visible = filterStocks(allStocks);
+
+    // Sync sort indicators & active column styles
+    const thEv = document.getElementById('th-sort-ev');
+    const thEff = document.getElementById('th-sort-eff');
+    const evInd = document.getElementById('ev-sort-indicator');
+    const effInd = document.getElementById('eff-sort-indicator');
+    if (evInd && thEv) {
+      const active = state.sortKey === 'ev';
+      evInd.textContent = active ? (state.sortDir === 'desc' ? '↓' : '↑') : '⇅';
+      thEv.classList.toggle('sort-active', active);
+    }
+    if (effInd && thEff) {
+      const active = state.sortKey === 'eff';
+      effInd.textContent = active ? (state.sortDir === 'desc' ? '↓' : '↑') : '⇅';
+      thEff.classList.toggle('sort-active', active);
+    }
+
+    // Update upcoming count badge in nav
+    const subscribableCount = allStocks.filter(
+      (s) => !s.isCancelled && (s.status === 'open' || s.status === 'upcoming' || s.isCustom)
+    ).length;
+    document.getElementById('badge-upcoming-count').textContent = String(subscribableCount);
+
+    if (visible.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="10" style="text-align: center; padding: 2.2rem; color: var(--text-muted);">
+            沒有符合目前篩選條件的股票標的，請切換上方篩選標籤或清空搜尋關鍵字。
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    const rowsHtml = visible.map((s) => {
+      const checked = state.selectedIds.has(s.id);
+      const disabledAttr = s.isCancelled ? 'disabled' : '';
+      const rowClasses = [
+        checked ? 'is-selected' : '',
+        s.isCancelled ? 'is-cancelled' : ''
+      ].filter(Boolean).join(' ');
+
+      // Price & spread display
+      const auctionSub = s.auctionAvgPrice
+        ? `｜競拍均 $${fmtPrice.format(s.auctionAvgPrice)}`
+        : (s.auctionFloorPrice ? `｜底價 $${fmtPrice.format(s.auctionFloorPrice)}` : '');
+      const offerTag = s.isPriceProvisional
+        ? `<span class="cell-sub" title="競拍完成後將公告實際承銷價">暫定價${escapeHtml(auctionSub)}</span>`
+        : (s.provisionalPrice && s.actualPrice && s.provisionalPrice !== s.actualPrice
+            ? `<span class="cell-sub">原暫定 ${fmtPrice.format(s.provisionalPrice)}</span>`
+            : `<span class="cell-sub">已定價${escapeHtml(auctionSub)}</span>`);
+
+      const priceVal = s.effectiveMarketPrice !== null && s.effectiveMarketPrice !== undefined
+        ? s.effectiveMarketPrice
+        : '';
+
+      let priceSourceLabel = '點擊輸入參考價';
+      if (s.hasPriceOverride) {
+        priceSourceLabel = '手動微調價';
+      } else if (s.isEmergingQuote) {
+        if (state.esbPriceBasis === 'avg' && s.esbAvgPrice > 0) {
+          priceSourceLabel = s.esbLatestPrice
+            ? `興櫃均價 (成交 $${fmtPrice.format(s.esbLatestPrice)})`
+            : '興櫃加權均價';
+        } else {
+          priceSourceLabel = s.esbAvgPrice
+            ? `興櫃報價 (均價 $${fmtPrice.format(s.esbAvgPrice)})`
+            : '興櫃報價';
+        }
+      } else if (s.isDirectKY) {
+        priceSourceLabel = s.auctionFloorPrice
+          ? `KY免興櫃｜底價 $${fmtPrice.format(s.auctionFloorPrice)}`
+          : 'KY外國企業免興櫃';
+      } else if (s.priceSource) {
+        priceSourceLabel = s.priceSource;
+      }
+
+      const spreadCellHtml = buildSpreadCellHtml(s);
+
+      // Applicant count & win rate display
+      const appVal = s.effectiveApplicants > 0 ? s.effectiveApplicants : '';
+      const appSourceTag = s.hasAppOverride
+        ? '<span style="color: var(--brand-primary); font-weight:600;">試算人數</span>'
+        : (s.officialApplicants > 0 ? '證交所合格件' : '尚未截止/可輸入試算');
+
+      const winMetaHtml = buildWinCellMetaHtml(s);
+      const evCellHtml = buildEvCellHtml(s);
+      const effCellHtml = buildEffCellHtml(s);
+      const gcalUrl = !s.isCancelled ? LotteryEngine.buildGoogleCalendarUrl(s, state.accountCount) : null;
+
+      const leadLabel = state.depositLeadDays === 0 ? '扣款日' : `扣前${state.depositLeadDays}天`;
+
+      return `
+        <tr class="${rowClasses}" data-row-id="${escapeHtml(s.id)}">
+          <td style="text-align: center;">
+            <input
+              type="checkbox"
+              class="row-check js-stock-check"
+              data-id="${escapeHtml(s.id)}"
+              aria-label="勾選 ${escapeHtml(s.code)} ${escapeHtml(s.name)}"
+              ${checked ? 'checked' : ''}
+              ${disabledAttr}
+            />
+          </td>
+          <td>
+            <div class="stock-cell-top">
+              <span class="stock-code">${escapeHtml(s.code)}</span>
+              <span class="stock-name">${escapeHtml(s.name)}</span>
+            </div>
+            <div class="stock-tags">
+              ${getStatusBadgeHtml(s)}
+              <span class="badge badge-market">${escapeHtml(s.marketType || '公開申購')}</span>
+              <span data-cell-signal="${escapeHtml(s.id)}">${getSignalBadgeHtml(s.signal)}</span>
+            </div>
+          </td>
+          <td>
+            <div class="dates-stack mono">
+              <div class="dt-row">
+                <span class="dt-tag">申購</span>
+                <span>${LotteryEngine.formatShortDate(s.startDate, false)} ~ <strong>${LotteryEngine.formatShortDate(s.endDate, false)}</strong></span>
+              </div>
+              <div class="dt-row">
+                <span class="dt-tag deduct">入帳(${leadLabel})</span>
+                <strong>${LotteryEngine.formatShortDate(s.depositDate, true)}</strong>
+                <span class="cell-sub">扣 ${LotteryEngine.formatShortDate(s.deductDate, false)}</span>
+              </div>
+              <div class="dt-row">
+                <span class="dt-tag refund">抽 ${LotteryEngine.formatShortDate(s.drawDate, false)}</span>
+                <span>退 <strong>${LotteryEngine.formatShortDate(s.refundDate, true)}</strong></span>
+                <span class="cell-sub">撥 ${LotteryEngine.formatShortDate(s.listDate, false)}</span>
+              </div>
+            </div>
+          </td>
+          <td class="num mono">
+            <div style="font-weight: 700; font-size: 0.9rem;">$${fmtPrice.format(s.offerPrice || 0)}</div>
+            <div class="cell-sub">${fmtPrice.format((s.subShares || 1000) / 1000)} 張 (${fmtInt.format(s.subShares || 1000)}股)</div>
+            <div>${offerTag}</div>
+          </td>
+          <td class="num">
+            <div class="inline-edit-wrap">
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                class="inline-input price-input js-price-input"
+                data-id="${escapeHtml(s.id)}"
+                placeholder="輸入市價"
+                value="${priceVal}"
+                aria-label="${escapeHtml(s.name)} 目前市價"
+              />
+              <span class="cell-sub">${escapeHtml(priceSourceLabel)}</span>
+            </div>
+          </td>
+          <td class="num" data-cell-spread="${escapeHtml(s.id)}">
+            ${spreadCellHtml}
+          </td>
+          <td class="num">
+            <div class="inline-edit-wrap">
+              <input
+                type="number"
+                step="100"
+                min="0"
+                class="inline-input js-applicant-input"
+                data-id="${escapeHtml(s.id)}"
+                placeholder="輸入申購人數"
+                value="${appVal}"
+                aria-label="${escapeHtml(s.name)} 申購人數"
+              />
+              <span class="cell-sub">${appSourceTag}</span>
+              <div data-cell-win="${escapeHtml(s.id)}">${winMetaHtml}</div>
+            </div>
+          </td>
+          <td class="num mono" data-cell-ev="${escapeHtml(s.id)}">
+            ${evCellHtml}
+          </td>
+          <td class="num mono" data-cell-eff="${escapeHtml(s.id)}">
+            ${effCellHtml}
+          </td>
+          <td class="num mono">
+            <div style="font-weight: 700; font-size: 0.9rem;">${formatCompactTWD(s.lockAmount, false)}</div>
+            <div class="cell-sub">含 $20 費 + $50 郵</div>
+            <div style="margin-top: 0.3rem; display: inline-flex; gap: 0.28rem; flex-wrap: wrap; justify-content: flex-end;">
+              ${gcalUrl ? `<a href="${escapeHtml(gcalUrl)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding: 0.16rem 0.42rem; font-size: 0.71rem; text-decoration: none;" title="加入 Google 行事曆（最後申購日 ${escapeHtml(s.endDate)} 中午 12:00 提醒）">📅12:00提醒</a>` : ''}
+              <button type="button" class="btn btn-sm js-add-journal" data-id="${escapeHtml(s.id)}" style="padding: 0.16rem 0.45rem; font-size: 0.72rem;">
+                ＋記帳
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.innerHTML = rowsHtml;
+
+    // Sync header select-all checkbox
+    const selectableVisible = visible.filter((s) => !s.isCancelled);
+    const allChecked = selectableVisible.length > 0 && selectableVisible.every((s) => state.selectedIds.has(s.id));
+    document.getElementById('check-visible-all').checked = allChecked;
+  }
+
+  /**
+   * Render Multi-Stock Capital Overlap & Relay Planner (Core Requirement #3)
+   */
+  function renderCapitalPlanner(allStocks) {
+    const selectedStocks = allStocks.filter((s) => state.selectedIds.has(s.id) && !s.isCancelled);
+    const emptyEl = document.getElementById('planner-empty-state');
+    const bodyEl = document.getElementById('planner-active-body');
+    const stickyBar = document.getElementById('sticky-summary-bar');
+
+    if (selectedStocks.length === 0) {
+      emptyEl.hidden = false;
+      bodyEl.hidden = true;
+      stickyBar.classList.remove('visible');
+      return;
+    }
+
+    emptyEl.hidden = true;
+    bodyEl.hidden = false;
+
+    const result = LotteryEngine.analyzeCapitalSchedule(selectedStocks, {
+      depositLeadDays: state.depositLeadDays,
+      accountCount: state.accountCount,
+      conservativeAllWin: state.conservativeAllWin,
+      holidays: state.holidays
+    });
+
+    // Update KPI 1: Minimum Required Capital
+    const leadDesc = state.depositLeadDays === 0
+      ? '扣款日凌晨前入帳'
+      : `扣款日前 ${state.depositLeadDays} 天入帳`;
+    const acctDesc = state.accountCount > 1 ? `・共 ${state.accountCount} 戶` : '';
+    document.getElementById('kpi-min-cap-label').textContent = `最低需準備總本金（${leadDesc}${acctDesc}）`;
+    document.getElementById('kpi-min-capital').textContent = formatTWD(result.minRequiredCapital);
+
+    if (result.savedCapital > 0) {
+      document.getElementById('kpi-saved-summary').innerHTML =
+        `獨立全備需 ${formatCompactTWD(result.naiveSumCapital)}｜<span class="saved-tag">退款接力省下 ${formatCompactTWD(result.savedCapital)}</span>`;
+    } else {
+      document.getElementById('kpi-saved-summary').textContent =
+        result.count > 1
+          ? `所選 ${result.count} 檔扣款期完全重疊，需全額備妥`
+          : (state.accountCount > 1 ? `單戶需備 ${formatCompactTWD(result.minRequiredPerAccount)}` : '含 $20 申購處理費與 $50 郵寄工本費');
+    }
+
+    // Update KPI 2: Track Count
+    document.getElementById('kpi-track-count').textContent =
+      `需 ${result.tracks.length} 套資金池`;
+    document.getElementById('kpi-track-sub').textContent =
+      `勾選 ${result.count} 檔股票・成功退款接力 ${result.relays.length} 次`;
+
+    // Update KPI 3: Combined Win Probability, Total EV & Portfolio Per-10k Efficiency
+    if (result.combinedAtLeastOneWinPct !== null) {
+      document.getElementById('kpi-combo-win').textContent =
+        `${result.combinedAtLeastOneWinPct.toFixed(2)}%`;
+      if (result.totalExpectedValue !== null) {
+        const effSign = result.portfolioEvPer10k > 0 ? '+' : (result.portfolioEvPer10k < 0 ? '-' : '');
+        const effTag = result.portfolioEvPer10k !== null
+          ? `｜<span class="saved-tag" title="依「實際最低需備本金」計算之資金效率；若無退款接力僅 ${result.naivePortfolioEvPer10k !== null ? (result.naivePortfolioEvPer10k > 0 ? '+' : '') + '$' + result.naivePortfolioEvPer10k.toFixed(1) + '/萬' : '--'}">每萬 ${effSign}$${Math.abs(result.portfolioEvPer10k).toFixed(1)}/萬</span>`
+          : '';
+        document.getElementById('kpi-combo-ev').innerHTML =
+          `總 EV ${formatCompactTWD(result.totalExpectedValue, true)}${effTag}`;
+      } else {
+        document.getElementById('kpi-combo-ev').textContent = '輸入市價即可計算組合期望值與每萬元效率';
+      }
+    } else {
+      document.getElementById('kpi-combo-win').textContent = '待輸入人數';
+      document.getElementById('kpi-combo-ev').textContent = '點上方「依價差熱度預估人數」即可試算勝率';
+    }
+
+    // Update KPI 4: Handling fees & All-win net profit
+    const sumNetProfit = selectedStocks.reduce(
+      (acc, s) => acc + ((s.netProfit || 0) * state.accountCount),
+      0
+    );
+    document.getElementById('kpi-fees-and-profit').textContent =
+      `${formatCompactTWD(result.totalHandlingFees)} 費 / ${formatCompactTWD(sumNetProfit, true)}`;
+    document.getElementById('kpi-conservative-note').textContent =
+      `若極端幸運檔檔中籤峰值：${formatCompactTWD(result.conservativePeakCapital)}`;
+
+    // Render Swimlane Gantt Chart
+    renderGanttChart(result);
+
+    // Render Relay & Overlap Diagnostics
+    const relayList = document.getElementById('relay-diag-list');
+    if (result.relays.length === 0) {
+      relayList.innerHTML = `
+        <li class="diag-item" style="color: var(--text-muted);">
+          目前勾選的股票之間沒有可接力的時間差（前檔退款日皆晚於下檔入帳截止日）。可嘗試勾選跨週標的（如 8058 耐特 + 7874 禾碩康-KY）查看退款接力效果！
+        </li>
+      `;
+    } else {
+      relayList.innerHTML = result.relays.map((r) => {
+        const diffNote = r.topUpNeeded > 0
+          ? `再補差額 <strong>${formatCompactTWD(r.topUpNeeded)}</strong> 即可接力抽`
+          : `<strong>免補差額</strong>直接全額覆蓋`;
+        return `
+          <li class="diag-item">
+            <span class="diag-badge-relay">第 ${r.trackIndex} 套資金接力</span>
+            <strong>${escapeHtml(r.fromCode)} ${escapeHtml(r.fromName)}</strong> 於
+            <span class="mono">${LotteryEngine.formatShortDate(r.fromReleaseDate, true)}</span> 早上退回
+            <span class="mono">${formatCompactTWD(r.fromRefundAmount)}</span>，來得及供應
+            <strong>${escapeHtml(r.toCode)} ${escapeHtml(r.toName)}</strong> 於
+            <span class="mono">${LotteryEngine.formatShortDate(r.toDepositDate, true)}</span> 入帳（${LotteryEngine.formatShortDate(r.toDeductDate, false)} 扣款），${diffNote}！
+          </li>
+        `;
+      }).join('');
+    }
+
+    const overlapList = document.getElementById('overlap-diag-list');
+    if (result.overlaps.length === 0) {
+      overlapList.innerHTML = `
+        <li class="diag-item" style="color: var(--relay-color);">
+          🎉 太棒了！您勾選的 ${result.count} 檔股票完全沒有扣款撞期，僅需 <strong>1 套資金池（${formatTWD(result.minRequiredCapital)}）</strong> 就能從頭抽到尾！
+        </li>
+      `;
+    } else {
+      overlapList.innerHTML = result.overlaps.slice(0, 8).map((ov) => `
+        <li class="diag-item">
+          <span class="diag-badge-overlap">撞期重疊</span>
+          <strong>${escapeHtml(ov.stockA.code)} ${escapeHtml(ov.stockA.name)}</strong> 與
+          <strong>${escapeHtml(ov.stockB.code)} ${escapeHtml(ov.stockB.name)}</strong> 在
+          <span class="mono">${LotteryEngine.formatShortDate(ov.overlapStart, false)} ~ ${LotteryEngine.formatShortDate(ov.overlapEndInclusive, false)}</span>
+          同時鎖住資金（前者 ${LotteryEngine.formatShortDate(ov.stockA.releaseDate, false)} 才退，趕不上下者 ${LotteryEngine.formatShortDate(ov.stockB.depositDate, false)} 入帳）。
+        </li>
+      `).join('') + (result.overlaps.length > 8
+        ? `<li class="diag-item" style="color: var(--text-muted);">…及其他 ${result.overlaps.length - 8} 組重疊區間（詳見上方甘特圖泳道）</li>`
+        : '');
+    }
+
+    // Render Daily Cash-Flow Ledger
+    const ledgerTbody = document.getElementById('ledger-tbody');
+    ledgerTbody.innerHTML = result.dailyLedger.map((row) => {
+      const refHtml = row.refunds.length > 0
+        ? row.refunds.map((r) => `<span style="color: var(--relay-color); font-weight: 600;">+${formatCompactTWD(r.amount)} (${escapeHtml(r.code)} ${escapeHtml(r.name)} 退款)</span>`).join('<br/>')
+        : '<span class="cell-sub">—</span>';
+
+      const lockHtml = row.locks.length > 0
+        ? row.locks.map((l) => `<span style="color: var(--overlap-color); font-weight: 600;">-${formatCompactTWD(l.amount)} (${escapeHtml(l.code)} ${escapeHtml(l.name)} 備款，${LotteryEngine.formatShortDate(l.deductDate, false)}扣)</span>`).join('<br/>')
+        : '<span class="cell-sub">—</span>';
+
+      return `
+        <tr>
+          <td class="mono" style="font-weight: 600;">${escapeHtml(row.dateLabel)}</td>
+          <td class="mono">${refHtml}</td>
+          <td class="mono">${lockHtml}</td>
+          <td class="num mono">${formatCompactTWD(row.lockedCapitalAfterDay)}</td>
+          <td class="num mono" style="font-weight: 700; color: var(--brand-primary);">${formatCompactTWD(row.remainingAccountCash)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    // Sync Sticky Bar
+    document.getElementById('sticky-count').textContent = `${result.count} 檔`;
+    document.getElementById('sticky-min-cap').textContent = formatTWD(result.minRequiredCapital);
+    document.getElementById('sticky-saved').textContent = formatTWD(result.savedCapital);
+    document.getElementById('sticky-tracks').textContent = `${result.tracks.length} 套`;
+    updateStickyBarVisibility();
+  }
+
+  function renderGanttChart(result) {
+    const gridEl = document.getElementById('gantt-grid');
+    if (!result.calendarRange) {
+      gridEl.innerHTML = '';
+      return;
+    }
+
+    const { start: rangeStart, totalDays, days } = result.calendarRange;
+    gridEl.style.setProperty('--total-days', String(totalDays));
+    gridEl.style.minWidth = `${Math.max(700, 155 + totalDays * 52)}px`;
+
+    const headerCellsHtml = days.map((d) => `
+      <div class="gantt-day-cell mono ${d.isHolidayOrWeekend ? 'weekend' : ''}">
+        <span>${escapeHtml(d.shortLabel)}</span>
+        <span class="wk">${escapeHtml(d.weekday)}</span>
+      </div>
+    `).join('');
+
+    const tracksHtml = result.tracks.map((tr) => {
+      const colorClass = `track-c${((tr.trackIndex - 1) % 5) + 1}`;
+      const bgCells = days.map((d) => `<div class="gantt-lane-bg-cell ${d.isHolidayOrWeekend ? 'weekend' : ''}"></div>`).join('');
+
+      const barsHtml = tr.items.map((it) => {
+        const startIdx = LotteryEngine.diffCalendarDays(rangeStart, it.depositDate);
+        const endIdx = LotteryEngine.diffCalendarDays(rangeStart, it.effectiveReleaseDate);
+        const spanDays = Math.max(1, endIdx - startIdx);
+
+        const leftPct = (startIdx / totalDays) * 100;
+        const widthPct = (spanDays / totalDays) * 100;
+        const relayTag = it.relayedFrom
+          ? `↺ 接力${it.relayedFrom.name} `
+          : '';
+        const tooltip = `${it.code} ${it.name}｜需備款 ${formatCompactTWD(it.totalLockAmount)}｜入帳 ${LotteryEngine.formatShortDate(it.depositDate)} ➔ 扣款 ${LotteryEngine.formatShortDate(it.deductDate)} ➔ 抽籤 ${LotteryEngine.formatShortDate(it.drawDate)} ➔ 退款 ${LotteryEngine.formatShortDate(it.effectiveReleaseDate)}早`;
+
+        return `
+          <div
+            class="gantt-bar ${colorClass}"
+            style="left: calc(${leftPct.toFixed(4)}% + 2px); width: calc(${widthPct.toFixed(4)}% - 4px);"
+            title="${escapeHtml(tooltip)}"
+          >
+            <div class="gantt-bar-title">${escapeHtml(relayTag)}${escapeHtml(it.code)} ${escapeHtml(it.name)}</div>
+            <div class="gantt-bar-meta">${formatCompactTWD(it.totalLockAmount)}｜${LotteryEngine.formatShortDate(it.depositDate, false)}入➔${LotteryEngine.formatShortDate(it.effectiveReleaseDate, false)}退</div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="gantt-track-row">
+          <div class="gantt-track-label">
+            <span class="track-title">第 ${tr.trackIndex} 套資金池</span>
+            <span class="track-cap">峰值 ${formatCompactTWD(tr.trackRequiredCapital)}</span>
+          </div>
+          <div class="gantt-lane">
+            ${bgCells}
+            ${barsHtml}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    gridEl.innerHTML = `
+      <div class="gantt-header-row">
+        <div class="gantt-track-label">
+          <span class="track-title" style="font-size: 0.78rem; color: var(--text-secondary);">資金套數 / 日期</span>
+        </div>
+        <div class="gantt-days-header">${headerCellsHtml}</div>
+      </div>
+      ${tracksHtml}
+    `;
+  }
+
+  /**
+   * Render Custom Sandbox List (Tab 2)
+   */
+  function renderCustomSandboxList() {
+    const container = document.getElementById('custom-stocks-list');
+    if (state.customStocks.length === 0) {
+      container.innerHTML = '<p style="color: var(--text-muted); font-size: 0.85rem; margin: 0;">尚未新增自訂標的。使用上方表單即可建立模擬抽籤股票！</p>';
+      return;
+    }
+
+    container.innerHTML = `
+      <div class="table-scroll">
+        <table class="lottery-table" style="min-width: 600px;">
+          <thead>
+            <tr>
+              <th>代號 / 名稱</th>
+              <th class="num">承銷價</th>
+              <th class="num">市價</th>
+              <th>申購截止日</th>
+              <th>抽籤日</th>
+              <th class="num">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.customStocks.map((c) => `
+              <tr>
+                <td><strong>${escapeHtml(c.code)} ${escapeHtml(c.name)}</strong></td>
+                <td class="num mono">$${fmtPrice.format(c.offerPrice)}</td>
+                <td class="num mono">$${fmtPrice.format(c.marketPrice)}</td>
+                <td class="mono">${escapeHtml(c.endDate)}</td>
+                <td class="mono">${escapeHtml(c.drawDate)}</td>
+                <td class="num">
+                  <button type="button" class="btn btn-sm js-del-custom" data-id="${escapeHtml(c.id)}">刪除</button>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  /**
+   * Render Personal Lottery Journal (Tab 3)
+   */
+  function renderJournal() {
+    const countBadge = document.getElementById('badge-journal-count');
+    countBadge.textContent = String(state.journalEntries.length);
+
+    let totalApps = 0;
+    let totalWins = 0;
+    let totalFees = 0;
+    let totalGrossWin = 0;
+
+    for (const j of state.journalEntries) {
+      const accts = Math.max(1, Number(j.accounts) || 1);
+      totalApps += accts;
+      const won = j.result === 'won';
+      if (won) totalWins += 1;
+      const fee = accts * 20 + (won ? 50 : 0);
+      totalFees += fee;
+      if (won) totalGrossWin += Number(j.profit) || 0;
+    }
+
+    const netPnl = totalGrossWin - totalFees;
+    const winPct = totalApps > 0 ? (totalWins / totalApps) * 100 : 0;
+    const avgRet = totalApps > 0 ? netPnl / totalApps : 0;
+
+    document.getElementById('j-total-runs').textContent = `${fmtInt.format(totalApps)} 次`;
+    document.getElementById('j-win-rate').textContent = `中籤 ${totalWins} 次（勝率 ${winPct.toFixed(2)}%）`;
+    document.getElementById('j-total-fees').textContent = formatTWD(totalFees);
+    document.getElementById('j-net-pnl').textContent = formatTWD(netPnl, true);
+    document.getElementById('j-avg-return').textContent = formatTWD(avgRet, true);
+
+    const tbody = document.getElementById('journal-tbody');
+    if (state.journalEntries.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="7" style="text-align: center; padding: 1.8rem; color: var(--text-muted);">
+            尚無抽籤紀錄。您可以在「公開申購總覽」點擊任一股票右側的「＋記帳」，或用上方表單手動新增！
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    tbody.innerHTML = state.journalEntries.map((j) => {
+      const accts = Math.max(1, Number(j.accounts) || 1);
+      const won = j.result === 'won';
+      const fee = accts * 20 + (won ? 50 : 0);
+      const net = (won ? (Number(j.profit) || 0) : 0) - fee;
+      const netCls = net >= 0 ? 'spread-positive' : 'spread-negative';
+      return `
+        <tr>
+          <td class="mono">${escapeHtml(j.date)}</td>
+          <td><strong>${escapeHtml(j.stock)}</strong></td>
+          <td class="num mono">${accts} 戶</td>
+          <td>${won ? '<span class="badge signal-strong">🎉 中籤</span>' : '<span class="badge badge-market">未中籤</span>'}</td>
+          <td class="num mono">-$${fmtInt.format(fee)}</td>
+          <td class="num mono ${netCls}">${formatCompactTWD(net, true)}</td>
+          <td class="num">
+            <button type="button" class="btn btn-sm js-del-journal" data-jid="${escapeHtml(j.jid)}">移除</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderAll() {
+    const computed = getComputedStocks();
+    renderTable(computed);
+    renderCapitalPlanner(computed);
+    renderCustomSandboxList();
+    renderJournal();
+  }
+
+  /**
+   * Update single row spread/win cells + capital planner WITHOUT destroying focused input DOM
+   */
+  function refreshCalculationsKeepFocus() {
+    const computed = getComputedStocks();
+    const byId = new Map(computed.map((s) => [s.id, s]));
+
+    document.querySelectorAll('[data-cell-spread]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-spread');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = buildSpreadCellHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-win]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-win');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = buildWinCellMetaHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-ev]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-ev');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = buildEvCellHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-eff]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-eff');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = buildEffCellHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-signal]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-signal');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = getSignalBadgeHtml(s.signal);
+    });
+
+    renderCapitalPlanner(computed);
+  }
+
+  /**
+   * Smart Demo Preset: Select 3 real cross-date stocks showing both overlap & refund relay!
+   */
+  function applyCrossDateDemo3() {
+    const all = getComputedStocks().filter((s) => !s.isCancelled);
+    state.selectedIds.clear();
+
+    // Try finding 8058 耐特 (12/10 deduct, 12/14 refund) + 4565 宏偉 (12/11 deduct) + 7874 禾碩康-KY (12/15 deduct)
+    const targetCodes = ['8058', '4565', '7874'];
+    const matched = [];
+    for (const code of targetCodes) {
+      const found = all.find((s) => s.code === code && (s.status === 'upcoming' || s.status === 'open'));
+      if (found) matched.push(found);
+    }
+
+    if (matched.length >= 2) {
+      matched.forEach((s) => state.selectedIds.add(s.id));
+    } else {
+      all.slice(0, 3).forEach((s) => state.selectedIds.add(s.id));
+    }
+    renderAll();
+  }
+
+  /**
+   * Smart AI Applicant Estimator for unannounced stocks based on spread % & profit attractiveness
+   */
+  function applySmartApplicantEstimate() {
+    const computed = getComputedStocks();
+    for (const s of computed) {
+      if (s.isCancelled || s.officialApplicants > 0) continue;
+      let est = 55000;
+      if (s.hasMarketPrice) {
+        if (s.grossProfit >= 80000) est = 240000;
+        else if (s.spreadPct >= 50 || s.grossProfit >= 22000) est = 165000;
+        else if (s.spreadPct >= 25 || s.grossProfit >= 12000) est = 115000;
+        else if (s.spreadPct >= 10) est = 68000;
+        else if (s.spreadPct <= 0) est = 12000;
+      } else {
+        est = 75000;
+      }
+      state.applicantOverrides.set(s.id, est);
+    }
+    renderAll();
+  }
+
+  /**
+   * Export selected stocks to iCalendar (.ics) file with notification at 12:00 PM on final subscription day (endDate)
+   */
+  function exportSelectedToICS() {
+    const computed = getComputedStocks().filter((s) => state.selectedIds.has(s.id) && !s.isCancelled);
+    if (computed.length === 0) {
+      window.alert('請先勾選至少 1 檔股票再匯出行事曆！');
+      return;
+    }
+
+    const icsContent = LotteryEngine.buildLotteryCalendarICS(computed, {
+      accountCount: state.accountCount
+    });
+
+    const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `taiwan-stock-lottery-${state.todayTW}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function updateStickyBarVisibility() {
+    const stickyBar = document.getElementById('sticky-summary-bar');
+    const plannerEl = document.getElementById('planner-panel');
+    const overviewActive = document.getElementById('tab-overview').classList.contains('active');
+    if (!overviewActive || state.selectedIds.size === 0 || !plannerEl) {
+      stickyBar.classList.remove('visible');
+      return;
+    }
+    const rect = plannerEl.getBoundingClientRect();
+    if (rect.bottom < 80) {
+      stickyBar.classList.add('visible');
+    } else {
+      stickyBar.classList.remove('visible');
+    }
+  }
+
+  /**
+   * Fetch Live Data from Server API
+   */
+  async function loadLotteryData(forceRefresh = false) {
+    const statusText = document.getElementById('sync-status-text');
+    const refreshBtn = document.getElementById('btn-refresh-data');
+    statusText.textContent = forceRefresh ? '正在向證交所／櫃買中心更新即時報價...' : '載入證交所公開申購日程中...';
+    refreshBtn.disabled = true;
+
+    try {
+      let data = null;
+      const isStaticHost = window.location.hostname.endsWith('.github.io') || window.location.protocol === 'file:';
+      if (!forceRefresh && window.__INITIAL_LOTTERY_PAYLOAD__) {
+        data = window.__INITIAL_LOTTERY_PAYLOAD__;
+      } else if (isStaticHost) {
+        try {
+          const snapRes = await fetch(`./data/snapshot.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (snapRes.ok) data = await snapRes.json();
+        } catch (_) {}
+      } else {
+        try {
+          const res = await fetch(`/api/lottery${forceRefresh ? '?refresh=1' : ''}`);
+          if (res.ok) data = await res.json();
+        } catch (_) {}
+        if (!data || !data.ok) {
+          try {
+            const snapRes = await fetch(`./data/snapshot.json?t=${Date.now()}`, { cache: 'no-store' });
+            if (snapRes.ok) data = await snapRes.json();
+          } catch (_) {}
+        }
+      }
+      if ((!data || !data.ok) && window.__INITIAL_LOTTERY_PAYLOAD__) {
+        data = window.__INITIAL_LOTTERY_PAYLOAD__;
+      }
+      if (!data || !data.ok) throw new Error(data?.error || '無法取得申購資料');
+
+      state.todayTW = data.todayTW || state.todayTW;
+      state.holidays = Array.isArray(data.holidays) ? data.holidays : state.holidays;
+      state.officialStocks = Array.isArray(data.stocks) ? data.stocks : [];
+
+      const fetchedTime = new Intl.DateTimeFormat('zh-TW', {
+        timeZone: 'Asia/Taipei',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).format(new Date(data.fetchedAt));
+      statusText.textContent = `已同步證交所・櫃買・興櫃 (${fetchedTime} 台北)`;
+
+      // Pre-fill sandbox default dates based on Taiwan today
+      const custEnd = document.getElementById('cust-end-date');
+      const custDraw = document.getElementById('cust-draw-date');
+      if (custEnd && !custEnd.value) {
+        const dEnd = LotteryEngine.nextTradingDay(state.todayTW, new Set(state.holidays), 3);
+        const dDraw = LotteryEngine.nextTradingDay(dEnd, new Set(state.holidays), 2);
+        custEnd.value = dEnd;
+        custDraw.value = dDraw;
+      }
+      const jDate = document.getElementById('j-input-date');
+      if (jDate && !jDate.value) jDate.value = state.todayTW;
+
+      if (!state.initializedDefaultSelection) {
+        state.initializedDefaultSelection = true;
+        applySmartApplicantEstimate();
+        applyCrossDateDemo3();
+      } else {
+        renderAll();
+      }
+    } catch (err) {
+      statusText.textContent = `連線異常：${err.message}`;
+      renderAll();
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  }
+
+  /**
+   * Event Listeners Setup
+   */
+  function bindEvents() {
+    // Theme toggle
+    document.getElementById('btn-toggle-theme').addEventListener('click', () => {
+      const current = document.documentElement.getAttribute('data-theme') || 'light';
+      const next = current === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try {
+        localStorage.setItem(STORAGE_KEYS.THEME, next);
+      } catch (_) {}
+    });
+
+    // Refresh data
+    document.getElementById('btn-refresh-data').addEventListener('click', () => {
+      loadLotteryData(true);
+    });
+
+    // Navigation Tabs
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.getAttribute('data-tab');
+        document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(targetId).classList.add('active');
+        updateStickyBarVisibility();
+      });
+    });
+
+    // Planner Controls
+    document.getElementById('select-lead-days').addEventListener('change', (e) => {
+      state.depositLeadDays = Number(e.target.value);
+      renderAll();
+    });
+
+    document.getElementById('select-account-count').addEventListener('change', (e) => {
+      state.accountCount = Math.max(1, Number(e.target.value) || 1);
+      renderAll();
+    });
+
+    document.getElementById('select-capital-mode').addEventListener('change', (e) => {
+      state.conservativeAllWin = e.target.value === 'conservative';
+      renderAll();
+    });
+
+    document.getElementById('btn-export-ics').addEventListener('click', exportSelectedToICS);
+
+    // Filter pills & search & fee discount
+    document.getElementById('status-filter-group').addEventListener('click', (e) => {
+      const btn = e.target.closest('.pill-btn');
+      if (!btn) return;
+      document.querySelectorAll('#status-filter-group .pill-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.filterMode = btn.getAttribute('data-filter');
+      renderAll();
+    });
+
+    document.getElementById('input-search').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      renderAll();
+    });
+
+    document.getElementById('select-max-break-risk').addEventListener('change', (e) => {
+      state.maxBreakRiskPct = e.target.value === 'all' ? null : Number(e.target.value);
+      renderAll();
+    });
+
+    document.getElementById('select-esb-basis').addEventListener('change', (e) => {
+      state.esbPriceBasis = e.target.value === 'avg' ? 'avg' : 'latest';
+      renderAll();
+    });
+
+    document.getElementById('input-fee-discount').addEventListener('change', (e) => {
+      state.feeDiscount = Number(e.target.value) || 0.6;
+      renderAll();
+    });
+
+    const toggleSortColumn = (key) => {
+      if (state.sortKey !== key) {
+        state.sortKey = key;
+        state.sortDir = 'desc';
+      } else if (state.sortDir === 'desc') {
+        state.sortDir = 'asc';
+      } else {
+        state.sortKey = 'none';
+        state.sortDir = 'desc';
+      }
+      renderAll();
+    };
+
+    document.getElementById('th-sort-ev').addEventListener('click', () => toggleSortColumn('ev'));
+    document.getElementById('th-sort-eff').addEventListener('click', () => toggleSortColumn('eff'));
+
+    // Quick Select Buttons
+    document.getElementById('btn-demo-3stocks').addEventListener('click', applyCrossDateDemo3);
+    document.getElementById('btn-empty-demo-3').addEventListener('click', applyCrossDateDemo3);
+
+    const selectPositiveHandler = () => {
+      const computed = getComputedStocks();
+      state.selectedIds.clear();
+      for (const s of computed) {
+        if (!s.isCancelled && (s.status === 'upcoming' || s.status === 'open') && s.hasMarketPrice && s.spreadPct > 3) {
+          state.selectedIds.add(s.id);
+        }
+      }
+      renderAll();
+    };
+    document.getElementById('btn-select-positive').addEventListener('click', selectPositiveHandler);
+    document.getElementById('btn-empty-select-pos').addEventListener('click', selectPositiveHandler);
+
+    document.getElementById('btn-select-budget').addEventListener('click', () => {
+      const computed = getComputedStocks();
+      state.selectedIds.clear();
+      for (const s of computed) {
+        if (
+          !s.isCancelled &&
+          (s.status === 'upcoming' || s.status === 'open') &&
+          s.hasMarketPrice &&
+          s.spreadPct >= 25 &&
+          s.lockAmount <= 100000
+        ) {
+          state.selectedIds.add(s.id);
+        }
+      }
+      renderAll();
+    });
+
+    document.getElementById('btn-select-high-eff').addEventListener('click', () => {
+      const computed = getComputedStocks();
+      state.selectedIds.clear();
+      for (const s of computed) {
+        if (
+          !s.isCancelled &&
+          (s.status === 'upcoming' || s.status === 'open') &&
+          s.evPer10k !== null &&
+          s.evPer10k >= 15 &&
+          (s.breakBelowProbPct === null || s.breakBelowProbPct < 15)
+        ) {
+          state.selectedIds.add(s.id);
+        }
+      }
+      state.sortKey = 'eff';
+      state.sortDir = 'desc';
+      renderAll();
+    });
+
+    const clearSelection = () => {
+      state.selectedIds.clear();
+      renderAll();
+    };
+    document.getElementById('btn-clear-selection').addEventListener('click', clearSelection);
+    document.getElementById('btn-sticky-clear').addEventListener('click', clearSelection);
+
+    document.getElementById('btn-scroll-planner').addEventListener('click', () => {
+      document.getElementById('planner-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // Applicant Simulation Presets
+    document.getElementById('btn-sim-smart').addEventListener('click', applySmartApplicantEstimate);
+    document.getElementById('btn-sim-80k').addEventListener('click', () => {
+      for (const s of getComputedStocks()) {
+        if (!s.isCancelled && s.officialApplicants === 0) state.applicantOverrides.set(s.id, 80000);
+      }
+      renderAll();
+    });
+    document.getElementById('btn-sim-180k').addEventListener('click', () => {
+      for (const s of getComputedStocks()) {
+        if (!s.isCancelled && s.officialApplicants === 0) state.applicantOverrides.set(s.id, 180000);
+      }
+      renderAll();
+    });
+    document.getElementById('btn-sim-reset').addEventListener('click', () => {
+      state.applicantOverrides.clear();
+      renderAll();
+    });
+
+    // Select-all visible checkbox
+    document.getElementById('check-visible-all').addEventListener('change', (e) => {
+      const visible = filterStocks(getComputedStocks()).filter((s) => !s.isCancelled);
+      if (e.target.checked) {
+        visible.forEach((s) => state.selectedIds.add(s.id));
+      } else {
+        visible.forEach((s) => state.selectedIds.delete(s.id));
+      }
+      renderAll();
+    });
+
+    // Delegated Table Events (Checkbox, Inline Price, Inline Applicants, Add to Journal)
+    const tbody = document.getElementById('lottery-tbody');
+
+    tbody.addEventListener('change', (e) => {
+      const check = e.target.closest('.js-stock-check');
+      if (check) {
+        const id = check.getAttribute('data-id');
+        if (check.checked) state.selectedIds.add(id);
+        else state.selectedIds.delete(id);
+        renderAll();
+      }
+    });
+
+    tbody.addEventListener('input', (e) => {
+      const priceInput = e.target.closest('.js-price-input');
+      if (priceInput) {
+        const id = priceInput.getAttribute('data-id');
+        const raw = priceInput.value.trim();
+        if (raw === '') {
+          state.priceOverrides.delete(id);
+        } else {
+          const val = Number(raw);
+          if (Number.isFinite(val) && val >= 0) state.priceOverrides.set(id, val);
+        }
+        refreshCalculationsKeepFocus();
+        return;
+      }
+
+      const appInput = e.target.closest('.js-applicant-input');
+      if (appInput) {
+        const id = appInput.getAttribute('data-id');
+        const raw = appInput.value.trim();
+        if (raw === '') {
+          state.applicantOverrides.delete(id);
+        } else {
+          const val = Math.max(0, Math.round(Number(raw)));
+          if (Number.isFinite(val)) state.applicantOverrides.set(id, val);
+        }
+        refreshCalculationsKeepFocus();
+      }
+    });
+
+    tbody.addEventListener('click', (e) => {
+      const journalBtn = e.target.closest('.js-add-journal');
+      if (journalBtn) {
+        const id = journalBtn.getAttribute('data-id');
+        const s = getComputedStocks().find((it) => it.id === id);
+        if (!s) return;
+        document.getElementById('j-input-date').value = s.drawDate || state.todayTW;
+        document.getElementById('j-input-stock').value = `${s.code} ${s.name}`;
+        document.getElementById('j-input-accounts').value = String(state.accountCount);
+        document.getElementById('j-input-profit').value = '0';
+        document.getElementById('nav-journal').click();
+      }
+    });
+
+    // Custom Sandbox Form (Tab 2)
+    document.getElementById('form-custom-stock').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const holidaySet = new Set(state.holidays);
+      const code = document.getElementById('cust-code').value.trim();
+      const name = document.getElementById('cust-name').value.trim();
+      const offerPrice = Number(document.getElementById('cust-offer').value);
+      const marketPrice = Number(document.getElementById('cust-market').value);
+      const subShares = Number(document.getElementById('cust-shares').value) || 1000;
+      const quotaLots = Number(document.getElementById('cust-quota-lots').value) || 1000;
+      const endDate = document.getElementById('cust-end-date').value;
+      const drawDate = document.getElementById('cust-draw-date').value;
+      const applicants = Number(document.getElementById('cust-applicants').value) || 0;
+
+      const startDate = LotteryEngine.prevTradingDay(endDate, holidaySet, 2);
+      const listDate = LotteryEngine.nextTradingDay(drawDate, holidaySet, 4);
+      const id = `custom_${Date.now()}`;
+
+      state.customStocks.unshift({
+        id,
+        isCustom: true,
+        status: 'upcoming',
+        code,
+        name,
+        marketType: '自訂模擬',
+        underwriter: '自訂',
+        startDate,
+        endDate,
+        drawDate,
+        listDate,
+        offerPrice,
+        isPriceProvisional: false,
+        underwritingShares: quotaLots * 1000,
+        subShares,
+        officialApplicants: applicants,
+        marketPrice,
+        priceSource: '自訂市價',
+        isCancelled: false
+      });
+
+      state.selectedIds.add(id);
+      saveCustomStocks();
+      renderAll();
+      document.getElementById('nav-overview').click();
+    });
+
+    document.getElementById('custom-stocks-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.js-del-custom');
+      if (!btn) return;
+      const id = btn.getAttribute('data-id');
+      state.customStocks = state.customStocks.filter((c) => c.id !== id);
+      state.selectedIds.delete(id);
+      saveCustomStocks();
+      renderAll();
+    });
+
+    // Personal Journal Form (Tab 3)
+    document.getElementById('form-journal').addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.journalEntries.unshift({
+        jid: `j_${Date.now()}`,
+        date: document.getElementById('j-input-date').value,
+        stock: document.getElementById('j-input-stock').value.trim(),
+        accounts: Math.max(1, Number(document.getElementById('j-input-accounts').value) || 1),
+        result: document.getElementById('j-input-result').value,
+        profit: Number(document.getElementById('j-input-profit').value) || 0
+      });
+      saveJournal();
+      renderJournal();
+    });
+
+    document.getElementById('journal-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('.js-del-journal');
+      if (!btn) return;
+      const jid = btn.getAttribute('data-jid');
+      state.journalEntries = state.journalEntries.filter((j) => j.jid !== jid);
+      saveJournal();
+      renderJournal();
+    });
+
+    document.getElementById('btn-clear-journal').addEventListener('click', () => {
+      if (state.journalEntries.length === 0) return;
+      state.journalEntries = [];
+      saveJournal();
+      renderJournal();
+    });
+
+    window.addEventListener('scroll', updateStickyBarVisibility, { passive: true });
+  }
+
+  // Boot
+  loadLocalStorage();
+  bindEvents();
+  loadLotteryData(false);
+})();

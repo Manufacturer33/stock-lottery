@@ -1,0 +1,50 @@
+name: Update Taiwan Stock Lottery Data & Deploy Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # Runs at 01:35, 04:35, 06:45, 09:30 UTC (09:35, 12:35, 14:45, 17:30 Taiwan Time Mon-Fri)
+    - cron: '35 1,4 * * 1-5'
+    - cron: '45 6 * * 1-5'
+    - cron: '30 9 * * 1-5'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages'
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch Live TWSE/TPEx/興櫃 Data & Build Static Site
+        run: node scripts/build-pages.js
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>抽籤賺價差｜台股股票抽籤即時價差・破發機率・期望值與資金調度試算</title>
+  <meta
+    name="description"
+    content="抽籤賺價差：自動串接證交所與櫃買中心（含興櫃）最新公開申購資訊，即時計算股票抽籤價差百分比、零漂移破發機率、動態中籤率與每萬元本金效率，並支援多檔勾選扣款重疊與退款接力資金試算。"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">抽</div>
+        <div class="brand-titles">
+          <h1>抽籤賺價差 — 台股股票抽籤與資金調度系統</h1>
+          <p class="brand-subtitle">串接證交所 TWSE・櫃買中心 TPEx・興櫃即時行情｜價差 %・破發機率・動態中籤率・跨期資金接力</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <div id="sync-status-badge" class="sync-status">
+          <span class="status-dot"></span>
+          <span id="sync-status-text">載入官方申購資料中...</span>
+        </div>
+        <button id="btn-refresh-data" type="button" class="btn btn-sm">
+          ↻ 重新同步報價
+        </button>
+        <button id="btn-toggle-theme" type="button" class="btn btn-sm" aria-label="切換深淺色主題">
+          ◑ 深淺主題
+        </button>
+      </div>
+    </div>
+
+    <nav class="nav-bar" aria-label="功能分頁">
+      <button id="nav-overview" type="button" class="nav-tab active" data-tab="tab-overview">
+        公開申購總覽 ＆ 資金試算
+        <span id="badge-upcoming-count" class="tab-count">0</span>
+      </button>
+      <button id="nav-sandbox" type="button" class="nav-tab" data-tab="tab-sandbox">
+        ＋ 自訂模擬標的
+      </button>
+      <button id="nav-journal" type="button" class="nav-tab" data-tab="tab-journal">
+        個人抽籤損益帳本
+        <span id="badge-journal-count" class="tab-count">0</span>
+      </button>
+      <button id="nav-guide" type="button" class="nav-tab" data-tab="tab-guide">
+        市面抽籤網站評比 ＆ 秘笈
+      </button>
+    </nav>
+  </header>
+
+  <main class="main-container">
+    <!-- TAB 1: Main Stock Lottery Table + Multi-Stock Capital Scheduler -->
+    <section id="tab-overview" class="tab-panel active">
+      <!-- Core Feature #3: Multi-Stock Capital Overlap & Relay Calculator -->
+      <section id="planner-panel" class="planner-panel" aria-labelledby="planner-heading">
+        <div class="planner-header">
+          <div class="planner-title-wrap">
+            <h2 id="planner-heading">勾選標的・跨期資金重疊與退款接力試算器</h2>
+            <p>自動依「入帳截止日 ➔ 扣款日 ➔ 抽籤日 ➔ 退款日早上」排程，算出最少需準備多少本金即可全部參加</p>
+          </div>
+          <div class="planner-controls">
+            <label class="control-chip" for="select-lead-days">
+              <span>入帳設定：</span>
+              <select id="select-lead-days">
+                <option value="1" selected>扣款日前 1 天入帳（預設安全）</option>
+                <option value="2">扣款日前 2 天入帳（極度寬裕）</option>
+                <option value="0">扣款日當天凌晨前入帳</option>
+              </select>
+            </label>
+            <label class="control-chip" for="select-account-count">
+              <span>申購戶數：</span>
+              <select id="select-account-count">
+                <option value="1" selected>1 戶（個人）</option>
+                <option value="2">2 戶（夫妻合抽）</option>
+                <option value="3">3 戶（家庭合抽）</option>
+                <option value="4">4 戶（全家總動員）</option>
+                <option value="5">5 戶</option>
+                <option value="8">8 戶</option>
+              </select>
+            </label>
+            <label class="control-chip" for="select-capital-mode">
+              <span>回流假設：</span>
+              <select id="select-capital-mode">
+                <option value="normal" selected>常態滾動（未中籤退款重用）</option>
+                <option value="conservative">極端保守（假設每檔皆中籤）</option>
+              </select>
+            </label>
+            <button id="btn-export-ics" type="button" class="btn btn-soft btn-sm" title="匯出 iCalendar (.ics)，於每檔股票最後申購日中午 12:00 發送推播通知">
+              📅 匯出行事曆 (.ics｜最後申購日 12:00 通知)
+            </button>
+          </div>
+        </div>
+
+        <div id="planner-empty-state" class="planner-empty" hidden>
+          <div class="planner-empty-text">
+            請在下方申購清單左側<strong>勾選 1 檔以上股票</strong>，系統將立即分析哪些股票扣款重疊、哪些退款來得及接力抽下一檔！
+          </div>
+          <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+            <button id="btn-empty-demo-3" type="button" class="btn btn-primary btn-sm">
+              載入範例：跨期 3 檔試算（耐特 + 宏偉 + 禾碩康）
+            </button>
+            <button id="btn-empty-select-pos" type="button" class="btn btn-sm">
+              勾選所有即將申購正價差股
+            </button>
+          </div>
+        </div>
+
+        <div id="planner-active-body" class="planner-body">
+          <!-- KPI Strip -->
+          <div class="kpi-grid">
+            <div class="kpi-box highlight">
+              <div class="kpi-label" id="kpi-min-cap-label">最低需準備總本金（扣款前 1 天入帳）</div>
+              <div class="kpi-value" id="kpi-min-capital">NT$ 0</div>
+              <div class="kpi-sub" id="kpi-saved-summary">已扣除退款接力重用金額</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">資金池套數 ＆ 接力效率</div>
+              <div class="kpi-value" id="kpi-track-count">0 套資金</div>
+              <div class="kpi-sub" id="kpi-track-sub">尚無勾選標的</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">組合至少中 1 籤機率 ＆ 總期望值</div>
+              <div class="kpi-value" id="kpi-combo-win">--</div>
+              <div class="kpi-sub" id="kpi-combo-ev">輸入或套用預估申購人數即可計算</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">總手續費成本 ／ 若全中總淨利</div>
+              <div class="kpi-value" id="kpi-fees-and-profit">NT$ 0</div>
+              <div class="kpi-sub" id="kpi-conservative-note">極端全中籤峰值：NT$ 0</div>
+            </div>
+          </div>
+
+          <!-- Swimlane Gantt Timeline -->
+          <div class="gantt-section">
+            <div class="gantt-toolbar">
+              <strong>資金池排程時間軸（同列代表「退款來得及接力共用同一筆錢」，不同列代表「扣款撞期需獨立資金」）</strong>
+              <div class="gantt-legend">
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--track-1);"></span>第 1 套資金池</span>
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--track-2);"></span>第 2 套資金池</span>
+                <span class="legend-item"><span class="legend-swatch" style="background: var(--track-3);"></span>第 3+ 套資金池</span>
+              </div>
+            </div>
+            <div class="gantt-scroll">
+              <div id="gantt-grid" class="gantt-grid"></div>
+            </div>
+          </div>
+
+          <!-- Relay vs Overlap Diagnostics -->
+          <div class="diagnosis-grid">
+            <div class="diag-panel">
+              <h3>✅ 錢回來來得及抽下一檔（可接力重用明細）</h3>
+              <ul id="relay-diag-list" class="diag-list"></ul>
+            </div>
+            <div class="diag-panel">
+              <h3>⚡ 扣款期間重疊（需準備多套資金明細）</h3>
+              <ul id="overlap-diag-list" class="diag-list"></ul>
+            </div>
+          </div>
+
+          <!-- Collapsible Day-by-Day Cash Flow Ledger -->
+          <details class="ledger-details">
+            <summary>展開查看「逐日交割帳戶資金進出與餘額水位表」（精確含 20 元不退處理費與 50 元退還郵資）</summary>
+            <div class="ledger-table-wrap">
+              <table class="lottery-table" style="min-width: 680px;">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    <th>早盤退款入帳（承銷價款 + $50 郵資）</th>
+                    <th>當日需備妥入帳項目（含 $20 處理費 + $50 郵資）</th>
+                    <th class="num">當日鎖定中總額</th>
+                    <th class="num">交割戶剩餘可用現金</th>
+                  </tr>
+                </thead>
+                <tbody id="ledger-tbody"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Filter, Search, Smart Selection & Dynamic Applicant Estimator Toolbar -->
+      <section class="toolbar-section" aria-label="篩選與快速勾選工具">
+        <div class="toolbar-row">
+          <div class="filter-pills" id="status-filter-group">
+            <button type="button" class="pill-btn active" data-filter="active_and_recent">近期焦點（即將／申購中／剛開獎）</button>
+            <button type="button" class="pill-btn" data-filter="subscribable">僅看即將＆申購中</button>
+            <button type="button" class="pill-btn" data-filter="selected_only">僅看已勾選</button>
+            <button type="button" class="pill-btn" data-filter="all">全部歷史公告</button>
+          </div>
+          <div style="display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap;">
+            <label class="control-chip" for="select-max-break-risk" title="依該股近3月真實日波動率與扣款至撥券交易日數，計算零漂移撥券破發機率並過濾地雷股">
+              <span>破發風險濾網：</span>
+              <select id="select-max-break-risk">
+                <option value="all" selected>全部顯示（含警示）</option>
+                <option value="15">避開高破發（破發 &lt; 15%）</option>
+                <option value="5">嚴格防禦（破發 &lt; 5%）</option>
+              </select>
+            </label>
+            <label class="control-chip" for="select-esb-basis" title="興櫃無收盤競價，可選擇以興櫃最後成交價或當日加權均價（防尾盤一筆作價）計算價差">
+              <span>興櫃市價基準：</span>
+              <select id="select-esb-basis">
+                <option value="latest" selected>最後成交價（預設）</option>
+                <option value="avg">當日加權均價（防作價）</option>
+              </select>
+            </label>
+            <label class="control-chip" for="input-fee-discount" title="計算實拿淨利與期望值時的賣出電子手續費折數">
+              <span>賣出手續費折數：</span>
+              <select id="input-fee-discount">
+                <option value="0.28">2.8 折</option>
+                <option value="0.38">3.8 折</option>
+                <option value="0.6" selected>6 折（常見）</option>
+                <option value="1">無折扣</option>
+              </select>
+            </label>
+            <div class="search-box">
+              <input id="input-search" type="search" placeholder="搜尋股票代號、名稱或券商..." />
+            </div>
+          </div>
+        </div>
+
+        <div class="quick-actions-row">
+          <div class="quick-select-group">
+            <span class="group-label">智慧勾選：</span>
+            <button id="btn-demo-3stocks" type="button" class="btn btn-soft btn-sm">
+              ☑ 範例：跨期 3 檔（耐特 + 宏偉 + 禾碩康）
+            </button>
+            <button id="btn-select-positive" type="button" class="btn btn-sm">
+              ☑ 即將申購正價差全選
+            </button>
+            <button id="btn-select-budget" type="button" class="btn btn-sm">
+              ☑ 小資嚴選（價差 &gt; 25% 且本金 &lt; 10 萬）
+            </button>
+            <button id="btn-select-high-eff" type="button" class="btn btn-sm" title="勾選即將申購中、每萬元期望值 ≥ $15 且破發機率 < 15% 的高效率安全標的">
+              ☑ 高效率安全選（每萬 &ge; $15・破發 &lt; 15%）
+            </button>
+            <button id="btn-clear-selection" type="button" class="btn btn-sm">
+              ✕ 清空勾選
+            </button>
+          </div>
+
+          <div class="sim-preset-group">
+            <span class="group-label" title="尚未截止前證交所總合格件為 0，可一鍵帶入預估申購人數或在表格單獨輸入">申購期間人數試算：</span>
+            <button id="btn-sim-smart" type="button" class="btn btn-soft btn-sm">
+              依價差熱度預估人數
+            </button>
+            <button id="btn-sim-80k" type="button" class="btn btn-sm">
+              未公布統一帶入 8 萬人
+            </button>
+            <button id="btn-sim-180k" type="button" class="btn btn-sm">
+              熱門 18 萬人壓力測試
+            </button>
+            <button id="btn-sim-reset" type="button" class="btn btn-sm">
+              還原證交所官方人數
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main Stock Subscription Table -->
+      <section class="table-container" aria-label="台股公開申購清單">
+        <div class="table-scroll">
+          <table id="lottery-table" class="lottery-table">
+            <thead>
+              <tr>
+                <th style="width: 44px; text-align: center;">
+                  <input id="check-visible-all" type="checkbox" class="row-check" title="全選或取消目前列表可申購標的" />
+                </th>
+                <th>股票代號 / 名稱 / 建議</th>
+                <th>關鍵時程（入帳 / 扣款 / 退款）</th>
+                <th class="num">承銷價 / 張數</th>
+                <th class="num">目前市價（可微調）</th>
+                <th class="num" title="顯示即時價差 %、帳面/實拿獲利，以及依近3月實測日波動率與扣款至撥券交易日數估算之中籤破發機率（零漂移模型）">
+                  目前價差 % / 破發率
+                </th>
+                <th class="num">申購人數（可輸入）/ 中籤率</th>
+                <th class="num sortable-th" id="th-sort-ev" title="公式：中籤率 × 實拿淨利 - 未中籤機率 × $20 手續費（點擊可依總期望值排序）">
+                  期望值 (EV) <span id="ev-sort-indicator">⇅</span>
+                </th>
+                <th class="num sortable-th" id="th-sort-eff" title="公式：單戶淨期望值 ÷ 投入本金 × 10,000（若中籤破發率 ≥ 15% 將標示橘色警告，避免低價差高勝率失真）">
+                  每萬元效率 <span id="eff-sort-indicator">⇅</span>
+                </th>
+                <th class="num">單戶扣款本金 / 操作</th>
+              </tr>
+            </thead>
+            <tbody id="lottery-tbody">
+              <tr>
+                <td colspan="10" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+                  正在連線臺灣證券交易所與櫃買中心載入最新公開申購日程與即時報價...
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 2: Custom Hypothetical Stock Sandbox -->
+    <section id="tab-sandbox" class="tab-panel">
+      <div class="section-card">
+        <h2>新增自訂模擬抽籤標的</h2>
+        <p class="lead">
+          想自己測試未來尚未公告的新股，或任意設定三檔不同日期的股票驗證資金調度？在此新增後會自動加入主總覽清單並自動勾選計算！
+        </p>
+        <form id="form-custom-stock" class="form-grid">
+          <div class="form-field">
+            <label for="cust-code">股票代號</label>
+            <input id="cust-code" type="text" placeholder="例：9999" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-name">股票名稱</label>
+            <input id="cust-name" type="text" placeholder="例：測試科技" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-offer">承銷價（元）</label>
+            <input id="cust-offer" type="number" step="0.01" min="1" value="85" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-market">目前市價（元）</label>
+            <input id="cust-market" type="number" step="0.01" min="0" value="115" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-shares">每人申購股數</label>
+            <select id="cust-shares">
+              <option value="1000" selected>1,000 股（1 張）</option>
+              <option value="2000">2,000 股（2 張）</option>
+              <option value="3000">3,000 股（3 張）</option>
+              <option value="5000">5,000 股（5 張）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="cust-quota-lots">總承銷張數</label>
+            <input id="cust-quota-lots" type="number" min="1" value="1000" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-end-date">申購截止日（次營業日扣款）</label>
+            <input id="cust-end-date" type="date" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-draw-date">抽籤日（次營業日退款）</label>
+            <input id="cust-draw-date" type="date" required />
+          </div>
+          <div class="form-field">
+            <label for="cust-applicants">預估申購人數</label>
+            <input id="cust-applicants" type="number" min="0" value="80000" />
+          </div>
+          <div class="form-field">
+            <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">
+              ＋ 加入清單並勾選試算
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div class="section-card">
+        <h2>目前已新增的自訂模擬標的</h2>
+        <p class="lead">自訂標的會儲存在您的瀏覽器中，可隨時刪除或切換回總覽頁與真實台股一起排程。</p>
+        <div id="custom-stocks-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Personal Lottery P&L Journal -->
+    <section id="tab-journal" class="tab-panel">
+      <div class="section-card">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.8rem; margin-bottom: 1rem;">
+          <div>
+            <h2>個人抽籤戰績與損益帳本</h2>
+            <p class="lead" style="margin-bottom: 0;">記錄每次申購的 20 元手續費成本與中籤賣出實拿獲利，追蹤長期真實期望值（資料自動保存在本機瀏覽器）。</p>
+          </div>
+          <button id="btn-clear-journal" type="button" class="btn btn-sm">清空全部紀錄</button>
+        </div>
+
+        <div class="kpi-grid" id="journal-kpi-grid">
+          <div class="kpi-box">
+            <div class="kpi-label">累計參與申購次數</div>
+            <div class="kpi-value" id="j-total-runs">0 次</div>
+            <div class="kpi-sub" id="j-win-rate">中籤 0 次（勝率 0.0%）</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">累計手續費＆郵資支出</div>
+            <div class="kpi-value" id="j-total-fees">NT$ 0</div>
+            <div class="kpi-sub">未中籤每次 $20／中籤每次 $70</div>
+          </div>
+          <div class="kpi-box highlight">
+            <div class="kpi-label">累計淨損益（扣除全部手續費）</div>
+            <div class="kpi-value" id="j-net-pnl">NT$ 0</div>
+            <div class="kpi-sub">單純靠股票抽籤創造的現金流</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">平均每次申購真實回報</div>
+            <div class="kpi-value" id="j-avg-return">NT$ 0</div>
+            <div class="kpi-sub">對照理論期望值 EV</div>
+          </div>
+        </div>
+
+        <form id="form-journal" class="form-grid" style="margin-bottom: 1.2rem;">
+          <div class="form-field">
+            <label for="j-input-date">抽籤日期</label>
+            <input id="j-input-date" type="date" required />
+          </div>
+          <div class="form-field">
+            <label for="j-input-stock">股票代號與名稱</label>
+            <input id="j-input-stock" type="text" placeholder="例：8058 耐特" required />
+          </div>
+          <div class="form-field">
+            <label for="j-input-accounts">參與戶數</label>
+            <input id="j-input-accounts" type="number" min="1" value="1" required />
+          </div>
+          <div class="form-field">
+            <label for="j-input-result">抽籤結果</label>
+            <select id="j-input-result">
+              <option value="lost" selected>未中籤（僅扣 $20/戶）</option>
+              <option value="won">🎉 恭喜中籤！</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="j-input-profit">中籤賣出毛價差（未中填 0）</label>
+            <input id="j-input-profit" type="number" value="0" />
+          </div>
+          <div class="form-field">
+            <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">＋ 新增戰績</button>
+          </div>
+        </form>
+
+        <div class="table-scroll">
+          <table class="lottery-table" style="min-width: 640px;">
+            <thead>
+              <tr>
+                <th>抽籤日期</th>
+                <th>股票名稱</th>
+                <th class="num">參與戶數</th>
+                <th>結果</th>
+                <th class="num">手續費支出</th>
+                <th class="num">淨損益</th>
+                <th class="num">操作</th>
+              </tr>
+            </thead>
+            <tbody id="journal-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Market Research & Practical Guide (Requirement #4) -->
+    <section id="tab-guide" class="tab-panel">
+      <div class="section-card">
+        <h2>市面上台股抽籤網站／App 深度評比與好用功能總整理</h2>
+        <p class="lead">
+          我們盤點了台灣目前主流的公開申購工具，分析各家最實用的亮點功能與缺口，並將精華功能直接整合進本站：
+        </p>
+
+        <div class="comp-grid">
+          <div class="comp-card">
+            <h3>1. HiStock 嗨投資・公開申購表 <span class="badge badge-market">老牌資訊最齊</span></h3>
+            <p>散戶最常查詢的免費網頁版日程表，將上市、上櫃、興櫃轉上市櫃集中在一張表。</p>
+            <ul class="feature-check-list">
+              <li><strong>好用亮點：</strong>紅底高亮標示高獲利標的、同時顯示承銷張數與總合格件數。</li>
+              <li><strong>痛點缺口：</strong>無多檔資金重疊試算；申購截止前中籤率僅顯示 0%，無法手動輸入暫估人數試算。</li>
+            </ul>
+          </div>
+
+          <div class="comp-card">
+            <h3>2. 股票抽籤專用 App（抽籤王／籌碼 K） <span class="badge badge-status-open">散戶高黏著</span></h3>
+            <p>主打手機推播與「期望值導向」決策，幫助投資人避開看似賺錢、實則倒賠手續費的標的。</p>
+            <ul class="feature-check-list">
+              <li><strong>好用亮點：</strong>「單次抽籤期望值 EV 試算」、「紅綠燈建議徽章」、「個人抽籤累計損益帳本」、「行事曆提醒」。</li>
+              <li><strong>本站已整合：</strong>全部內建！含扣稅費實拿 EV、損益兩平人數上限、個人帳本與 <code>.ics</code> 匯出。</li>
+            </ul>
+          </div>
+
+          <div class="comp-card">
+            <h3>3. 永豐金大戶投「智慧申購」／國泰 App <span class="badge badge-status-upcoming">券商自動化</span></h3>
+            <p>2025–2026 年券商主打功能，讓投資人設定條件自動送出委託，不怕忘記按申購。</p>
+            <ul class="feature-check-list">
+              <li><strong>好用亮點：</strong>條件式快選（例如：價差 &gt; 20% 且單張本金 &lt; 10 萬才抽）、多戶家庭資金估算。</li>
+              <li><strong>痛點缺口：</strong>券商無法幫你跨銀行算「多檔交錯扣款／退款接力最少要放多少錢」，容易因交割戶餘額不足扣款失敗。</li>
+            </ul>
+          </div>
+
+          <div class="comp-card">
+            <h3>4. Goodinfo! ／ 玩股網 ／ 證交所競拍專區 <span class="badge badge-market">進階數據派</span></h3>
+            <p>適合查詢歷史新股「撥券首日開盤／收盤表現」、蜜月期勝率與競價拍賣得標均價。</p>
+            <ul class="feature-check-list">
+              <li><strong>好用亮點：</strong>對照「暫定承銷價 vs 競拍後實際承銷價」（114/3/31 新制），評估承銷商定價誠意與底部支撐。</li>
+              <li><strong>本站已整合：</strong>自動辨識證交所「暫定承銷價」與「實際承銷價」差異並即時標記。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-card">
+        <h2>台股抽籤實戰三大風控秘笈（進階必讀）</h2>
+        <div class="comp-grid">
+          <div class="comp-card">
+            <h3>秘笈一：扣款日前「合法逃生門」（絕不違約）</h3>
+            <p>
+              <strong>股票申購扣款不足「絕對不算違約交割」！</strong>若您在 Day 1 登記申購後，遇到大盤重挫導致該股在「申購截止日～扣款日前一晚」跌破承銷價（折價），只要在扣款日前把交割戶餘額轉出（讓餘額低於預扣款），就會自動判定「不合格件取消申購」，連 20 元處理費都不用扣！
+            </p>
+          </div>
+          <div class="comp-card">
+            <h3>秘笈二：為什麼要設「扣款日前一天入帳」？</h3>
+            <p>
+              各家銀行辦理申購預扣款批次時間不同（許多銀行在扣款日凌晨 00:00～05:00 即啟動圈存扣款），而前一檔未中籤的退款往往在退款日早上 07:00～09:30 才入帳。因此只有當<strong>「前檔退款日 &le; 下檔扣款日前一天」</strong>時，才能 100% 安全接力共用同一筆本金！
+            </p>
+          </div>
+          <div class="comp-card">
+            <h3>秘笈三：小心「微幅正價差」的負期望值陷阱</h3>
+            <p>
+              假設某增資股承銷價 46 元、市價 47 元（帳面賺 1,000 元，價差 +2.1%），扣除賣出證交稅、手續費與 70 元申購郵資後實拿僅約 720 元。一旦超過 3.6 萬人申購（中籤率低於 2.7%），單次期望值就變成負數（長期抽反而倒虧 20 元手續費），且抽籤到撥券隔一週極易破發！
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Sticky Bottom Selection Summary Bar -->
+  <aside id="sticky-summary-bar" class="sticky-bar" aria-live="polite">
+    <div class="sticky-bar-inner">
+      <div class="sticky-metrics">
+        <div class="sticky-metric-item">
+          <span class="lbl">已勾選</span>
+          <span class="val" id="sticky-count">0 檔</span>
+        </div>
+        <div class="sticky-metric-item">
+          <span class="lbl">最低需備本金</span>
+          <span class="val" id="sticky-min-cap">NT$ 0</span>
+        </div>
+        <div class="sticky-metric-item">
+          <span class="lbl">退款接力省下</span>
+          <span class="val" id="sticky-saved" style="color: var(--relay-color);">NT$ 0</span>
+        </div>
+        <div class="sticky-metric-item">
+          <span class="lbl">資金套數</span>
+          <span class="val" id="sticky-tracks">0 套</span>
+        </div>
+      </div>
+      <div style="display: flex; gap: 0.5rem;">
+        <button id="btn-scroll-planner" type="button" class="btn btn-primary btn-sm">
+          ↑ 查看排程甘特圖
+        </button>
+        <button id="btn-sticky-clear" type="button" class="btn btn-sm">
+          清空
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <script src="/lib/lotteryEngine.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
