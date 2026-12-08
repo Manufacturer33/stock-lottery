@@ -37,6 +37,11 @@ async function main() {
   // Copy static assets and make paths relative so GitHub Pages subpath (/repo-name/) works seamlessly
   let indexHtml = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf-8');
   indexHtml = indexHtml
+    .replaceAll('href="/favicon.svg"', 'href="./favicon.svg"')
+    .replaceAll('src="/favicon.svg"', 'src="./favicon.svg"')
+    .replaceAll('href="/favicon-32x32.png"', 'href="./favicon-32x32.png"')
+    .replaceAll('href="/favicon.ico"', 'href="./favicon.ico"')
+    .replaceAll('href="/apple-touch-icon.png"', 'href="./apple-touch-icon.png"')
     .replace('href="/styles.css"', 'href="./styles.css"')
     .replace('src="/lib/lotteryEngine.js"', 'src="./lib/lotteryEngine.js"')
     .replace('src="/app.js"', 'src="./app.js"');
@@ -46,6 +51,14 @@ async function main() {
   fs.copyFileSync(path.join(root, 'public', 'styles.css'), path.join(dist, 'styles.css'));
   fs.copyFileSync(path.join(root, 'public', 'app.js'), path.join(dist, 'app.js'));
   fs.copyFileSync(path.join(root, 'lib', 'lotteryEngine.js'), path.join(distLib, 'lotteryEngine.js'));
+
+  const iconFiles = ['favicon.svg', 'favicon-32x32.png', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png'];
+  for (const file of iconFiles) {
+    const src = path.join(root, 'public', file);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(dist, file));
+    }
+  }
 
   console.log(`Built static site to dist/ with ${payload.stocks.length} stocks.`);
 }
