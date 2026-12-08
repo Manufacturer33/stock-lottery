@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-Hant-TW" data-theme="light">
+<html lang="zh-Hant-TW" data-theme="light" data-view-mode="desktop">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -27,6 +27,9 @@
         </div>
         <button id="btn-refresh-data" type="button" class="btn btn-sm">
           ↻ 重新同步報價
+        </button>
+        <button id="btn-toggle-view-mode" type="button" class="btn btn-sm btn-view-toggle" aria-pressed="false" title="切換為適合手機瀏覽的卡片介面或電腦版完整表格">
+          📱 手機版
         </button>
         <button id="btn-toggle-theme" type="button" class="btn btn-sm" aria-label="切換深淺色主題">
           ◑ 深淺主題
@@ -97,14 +100,14 @@
 
         <div id="planner-empty-state" class="planner-empty" hidden>
           <div class="planner-empty-text">
-            請在下方申購清單左側<strong>勾選 1 檔以上股票</strong>，系統將立即分析哪些股票扣款重疊、哪些退款來得及接力抽下一檔！
+            請在下方申購清單<strong>勾選 1 檔以上股票</strong>，系統將立即計算最低需備本金、扣款重疊與退款接力，並<strong>自動記住您的勾選清單</strong>！
           </div>
           <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-            <button id="btn-empty-demo-3" type="button" class="btn btn-primary btn-sm">
-              載入範例：跨期 3 檔試算（耐特 + 宏偉 + 禾碩康）
+            <button id="btn-empty-select-pos" type="button" class="btn btn-primary btn-sm">
+              ☑ 勾選所有即將申購正價差股
             </button>
-            <button id="btn-empty-select-pos" type="button" class="btn btn-sm">
-              勾選所有即將申購正價差股
+            <button id="btn-empty-demo-3" type="button" class="btn btn-sm">
+              載入跨期接力範例（3 檔）
             </button>
           </div>
         </div>
@@ -134,51 +137,57 @@
             </div>
           </div>
 
-          <!-- Swimlane Gantt Timeline -->
-          <div class="gantt-section">
-            <div class="gantt-toolbar">
-              <strong>資金池排程時間軸（同列代表「退款來得及接力共用同一筆錢」，不同列代表「扣款撞期需獨立資金」）</strong>
-              <div class="gantt-legend">
-                <span class="legend-item"><span class="legend-swatch" style="background: var(--track-1);"></span>第 1 套資金池</span>
-                <span class="legend-item"><span class="legend-swatch" style="background: var(--track-2);"></span>第 2 套資金池</span>
-                <span class="legend-item"><span class="legend-swatch" style="background: var(--track-3);"></span>第 3+ 套資金池</span>
+          <button id="btn-mobile-toggle-details" type="button" class="btn btn-soft btn-sm mobile-details-toggle" aria-expanded="false">
+            📊 展開排程甘特圖、接力診斷與逐日明細 ▾
+          </button>
+
+          <div id="planner-advanced-details" class="planner-advanced-details">
+            <!-- Swimlane Gantt Timeline -->
+            <div class="gantt-section">
+              <div class="gantt-toolbar">
+                <strong>資金池排程時間軸（同列代表「退款來得及接力共用同一筆錢」，不同列代表「扣款撞期需獨立資金」）</strong>
+                <div class="gantt-legend">
+                  <span class="legend-item"><span class="legend-swatch" style="background: var(--track-1);"></span>第 1 套資金池</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background: var(--track-2);"></span>第 2 套資金池</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background: var(--track-3);"></span>第 3+ 套資金池</span>
+                </div>
+              </div>
+              <div class="gantt-scroll">
+                <div id="gantt-grid" class="gantt-grid"></div>
               </div>
             </div>
-            <div class="gantt-scroll">
-              <div id="gantt-grid" class="gantt-grid"></div>
-            </div>
-          </div>
 
-          <!-- Relay vs Overlap Diagnostics -->
-          <div class="diagnosis-grid">
-            <div class="diag-panel">
-              <h3>✅ 錢回來來得及抽下一檔（可接力重用明細）</h3>
-              <ul id="relay-diag-list" class="diag-list"></ul>
+            <!-- Relay vs Overlap Diagnostics -->
+            <div class="diagnosis-grid">
+              <div class="diag-panel">
+                <h3>✅ 錢回來來得及抽下一檔（可接力重用明細）</h3>
+                <ul id="relay-diag-list" class="diag-list"></ul>
+              </div>
+              <div class="diag-panel">
+                <h3>⚡ 扣款期間重疊（需準備多套資金明細）</h3>
+                <ul id="overlap-diag-list" class="diag-list"></ul>
+              </div>
             </div>
-            <div class="diag-panel">
-              <h3>⚡ 扣款期間重疊（需準備多套資金明細）</h3>
-              <ul id="overlap-diag-list" class="diag-list"></ul>
-            </div>
-          </div>
 
-          <!-- Collapsible Day-by-Day Cash Flow Ledger -->
-          <details class="ledger-details">
-            <summary>展開查看「逐日交割帳戶資金進出與餘額水位表」（精確含 20 元不退處理費與 50 元退還郵資）</summary>
-            <div class="ledger-table-wrap">
-              <table class="lottery-table" style="min-width: 680px;">
-                <thead>
-                  <tr>
-                    <th>日期</th>
-                    <th>早盤退款入帳（承銷價款 + $50 郵資）</th>
-                    <th>當日需備妥入帳項目（含 $20 處理費 + $50 郵資）</th>
-                    <th class="num">當日鎖定中總額</th>
-                    <th class="num">交割戶剩餘可用現金</th>
-                  </tr>
-                </thead>
-                <tbody id="ledger-tbody"></tbody>
-              </table>
-            </div>
-          </details>
+            <!-- Collapsible Day-by-Day Cash Flow Ledger -->
+            <details class="ledger-details">
+              <summary>展開查看「逐日交割帳戶資金進出與餘額水位表」（精確含 20 元不退處理費與 50 元退還郵資）</summary>
+              <div class="ledger-table-wrap">
+                <table class="lottery-table" style="min-width: 680px;">
+                  <thead>
+                    <tr>
+                      <th>日期</th>
+                      <th>早盤退款入帳（承銷價款 + $50 郵資）</th>
+                      <th>當日需備妥入帳項目（含 $20 處理費 + $50 郵資）</th>
+                      <th class="num">當日鎖定中總額</th>
+                      <th class="num">交割戶剩餘可用現金</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ledger-tbody"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
         </div>
       </section>
 
@@ -191,7 +200,18 @@
             <button type="button" class="pill-btn" data-filter="selected_only">僅看已勾選</button>
             <button type="button" class="pill-btn" data-filter="all">全部歷史公告</button>
           </div>
-          <div style="display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap;">
+          <div class="toolbar-search-controls">
+            <div class="search-box">
+              <input id="input-search" type="search" placeholder="搜尋股票代號、名稱或券商..." />
+            </div>
+            <button id="btn-mobile-toggle-filters" type="button" class="btn btn-soft btn-sm mobile-filters-toggle" aria-expanded="false">
+              ⚙ 進階篩選 ＆ 智慧勾選 ▾
+            </button>
+          </div>
+        </div>
+
+        <div id="toolbar-advanced-panel" class="toolbar-advanced-panel">
+          <div class="toolbar-advanced-selects">
             <label class="control-chip" for="select-max-break-risk" title="依該股近3月真實日波動率與扣款至撥券交易日數，計算零漂移撥券破發機率並過濾地雷股">
               <span>破發風險濾網：</span>
               <select id="select-max-break-risk">
@@ -216,52 +236,49 @@
                 <option value="1">無折扣</option>
               </select>
             </label>
-            <div class="search-box">
-              <input id="input-search" type="search" placeholder="搜尋股票代號、名稱或券商..." />
+          </div>
+
+          <div class="quick-actions-row">
+            <div class="quick-select-group">
+              <span class="group-label">智慧勾選：</span>
+              <button id="btn-demo-3stocks" type="button" class="btn btn-soft btn-sm">
+                ☑ 範例：跨期 3 檔（耐特 + 宏偉 + 禾碩康）
+              </button>
+              <button id="btn-select-positive" type="button" class="btn btn-sm">
+                ☑ 即將申購正價差全選
+              </button>
+              <button id="btn-select-budget" type="button" class="btn btn-sm">
+                ☑ 小資嚴選（價差 &gt; 25% 且本金 &lt; 10 萬）
+              </button>
+              <button id="btn-select-high-eff" type="button" class="btn btn-sm" title="勾選即將申購中、每萬元期望值 ≥ $15 且破發機率 < 15% 的高效率安全標的">
+                ☑ 高效率安全選（每萬 &ge; $15・破發 &lt; 15%）
+              </button>
+              <button id="btn-clear-selection" type="button" class="btn btn-sm">
+                ✕ 清空勾選
+              </button>
             </div>
-          </div>
-        </div>
 
-        <div class="quick-actions-row">
-          <div class="quick-select-group">
-            <span class="group-label">智慧勾選：</span>
-            <button id="btn-demo-3stocks" type="button" class="btn btn-soft btn-sm">
-              ☑ 範例：跨期 3 檔（耐特 + 宏偉 + 禾碩康）
-            </button>
-            <button id="btn-select-positive" type="button" class="btn btn-sm">
-              ☑ 即將申購正價差全選
-            </button>
-            <button id="btn-select-budget" type="button" class="btn btn-sm">
-              ☑ 小資嚴選（價差 &gt; 25% 且本金 &lt; 10 萬）
-            </button>
-            <button id="btn-select-high-eff" type="button" class="btn btn-sm" title="勾選即將申購中、每萬元期望值 ≥ $15 且破發機率 < 15% 的高效率安全標的">
-              ☑ 高效率安全選（每萬 &ge; $15・破發 &lt; 15%）
-            </button>
-            <button id="btn-clear-selection" type="button" class="btn btn-sm">
-              ✕ 清空勾選
-            </button>
-          </div>
-
-          <div class="sim-preset-group">
-            <span class="group-label" title="尚未截止前證交所總合格件為 0，可一鍵帶入預估申購人數或在表格單獨輸入">申購期間人數試算：</span>
-            <button id="btn-sim-smart" type="button" class="btn btn-soft btn-sm">
-              依價差熱度預估人數
-            </button>
-            <button id="btn-sim-80k" type="button" class="btn btn-sm">
-              未公布統一帶入 8 萬人
-            </button>
-            <button id="btn-sim-180k" type="button" class="btn btn-sm">
-              熱門 18 萬人壓力測試
-            </button>
-            <button id="btn-sim-reset" type="button" class="btn btn-sm">
-              還原證交所官方人數
-            </button>
+            <div class="sim-preset-group">
+              <span class="group-label" title="尚未截止前證交所總合格件為 0，可一鍵帶入預估申購人數或在表格單獨輸入">申購期間人數試算：</span>
+              <button id="btn-sim-smart" type="button" class="btn btn-soft btn-sm">
+                依價差熱度預估人數
+              </button>
+              <button id="btn-sim-80k" type="button" class="btn btn-sm">
+                未公布統一帶入 8 萬人
+              </button>
+              <button id="btn-sim-180k" type="button" class="btn btn-sm">
+                熱門 18 萬人壓力測試
+              </button>
+              <button id="btn-sim-reset" type="button" class="btn btn-sm">
+                還原證交所官方人數
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Main Stock Subscription Table -->
-      <section class="table-container" aria-label="台股公開申購清單">
+      <!-- Main Stock Subscription Table (Desktop) & Cards (Mobile) -->
+      <section id="lottery-list-container" class="table-container" aria-label="台股公開申購清單">
         <div class="table-scroll">
           <table id="lottery-table" class="lottery-table">
             <thead>
@@ -294,6 +311,29 @@
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <!-- Mobile Card List View -->
+        <div id="mobile-cards-section" class="mobile-cards-section">
+          <div id="mobile-list-bar" class="mobile-list-bar">
+            <label class="mobile-select-all-lbl" for="mobile-check-all">
+              <input id="mobile-check-all" type="checkbox" class="row-check" />
+              <span>全選目前清單 (<span id="mobile-visible-count">0</span> 檔)</span>
+            </label>
+            <label class="mobile-sort-wrap" for="mobile-sort-select">
+              <span>排序：</span>
+              <select id="mobile-sort-select" class="mobile-sort-select">
+                <option value="none">預設（日期）</option>
+                <option value="ev_desc">期望值 (EV) 高→低</option>
+                <option value="eff_desc">每萬元效率 高→低</option>
+                <option value="ev_asc">期望值 (EV) 低→高</option>
+                <option value="eff_asc">每萬元效率 低→高</option>
+              </select>
+            </label>
+          </div>
+          <div id="lottery-cards" class="lottery-cards">
+            <div class="m-empty-state">正在連線臺灣證券交易所與櫃買中心載入最新公開申購日程與即時報價...</div>
+          </div>
         </div>
       </section>
     </section>
