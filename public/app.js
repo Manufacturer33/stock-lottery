@@ -101,8 +101,10 @@
           }
           if (['none', 'ev', 'eff'].includes(p.sortKey)) state.sortKey = p.sortKey;
           if (p.sortDir === 'asc' || p.sortDir === 'desc') state.sortDir = p.sortDir;
-          if (['active_and_recent', 'subscribable', 'selected_only', 'all'].includes(p.filterMode)) {
+          if (['active_and_recent', 'subscribable', 'selected_only'].includes(p.filterMode)) {
             state.filterMode = p.filterMode;
+          } else if (p.filterMode === 'all') {
+            state.filterMode = 'active_and_recent';
           }
         }
       }
@@ -226,12 +228,41 @@
     });
   }
 
+  function getEffectiveTaiwanTodayISO() {
+    let browserToday = '';
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).formatToParts(new Date());
+      const y = parts.find((p) => p.type === 'year')?.value;
+      const m = parts.find((p) => p.type === 'month')?.value;
+      const d = parts.find((p) => p.type === 'day')?.value;
+      if (y && m && d) browserToday = `${y}-${m}-${d}`;
+    } catch (_) {}
+    if (browserToday && state.todayTW) {
+      return browserToday > state.todayTW ? browserToday : state.todayTW;
+    }
+    return browserToday || state.todayTW;
+  }
+
+  function isAlreadyListed(s, todayISO) {
+    if (!s || s.isCustom) return false;
+    if (s.listDate && todayISO && s.listDate < todayISO) return true;
+    if (!s.listDate && s.drawDate && todayISO && s.drawDate < todayISO) return true;
+    return s.status === 'completed';
+  }
+
   /**
    * Compute dynamic stock view combining official TWSE data + 興櫃 basis + user inline overrides
    */
   function getComputedStocks() {
     const holidaySet = new Set(state.holidays);
-    const combinedRaw = [...state.customStocks, ...state.officialStocks];
+    const effectiveToday = getEffectiveTaiwanTodayISO();
+    const activeOfficial = state.officialStocks.filter((s) => !isAlreadyListed(s, effectiveToday));
+    const combinedRaw = [...state.customStocks, ...activeOfficial];
 
     return combinedRaw.map((raw) => {
       const hasPriceOverride = state.priceOverrides.has(raw.id);
@@ -327,7 +358,9 @@
 
   function filterStocks(allStocks) {
     const q = state.searchQuery.trim().toLowerCase();
+    const effectiveToday = getEffectiveTaiwanTodayISO();
     const filtered = allStocks.filter((s) => {
+      if (isAlreadyListed(s, effectiveToday)) return false;
       if (q) {
         const hay = `${s.code} ${s.name} ${s.marketType || ''} ${s.underwriter || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -342,12 +375,6 @@
       }
       if (state.filterMode === 'subscribable') {
         return !s.isCancelled && (s.status === 'open' || s.status === 'upcoming' || s.isCustom);
-      }
-      if (state.filterMode === 'active_and_recent') {
-        if (s.isCustom) return true;
-        if (s.status !== 'completed') return true;
-        const daysAgo = s.drawDate ? LotteryEngine.diffCalendarDays(s.drawDate, state.todayTW) : 999;
-        return daysAgo <= 30;
       }
       return true;
     });
@@ -1449,7 +1476,9 @@
 
       state.todayTW = data.todayTW || state.todayTW;
       state.holidays = Array.isArray(data.holidays) ? data.holidays : state.holidays;
-      state.officialStocks = Array.isArray(data.stocks) ? data.stocks : [];
+      const effectiveToday = getEffectiveTaiwanTodayISO();
+      const rawStocks = Array.isArray(data.stocks) ? data.stocks : [];
+      state.officialStocks = rawStocks.filter((s) => !isAlreadyListed(s, effectiveToday));
 
       const fetchedTime = new Intl.DateTimeFormat('zh-TW', {
         timeZone: 'Asia/Taipei',

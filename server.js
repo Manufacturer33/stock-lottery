@@ -409,12 +409,16 @@ async function buildLiveLotteryPayload() {
     throw new Error('Invalid TWSE publicForm response');
   }
 
-  // Extract equity target list (top 80) so Yahoo fallback can fill any 0-volume or throttled 興櫃 symbols
+  // Extract unlisted equity target list (top 80) — exclude bonds and already-listed stocks (撥券掛牌日早於今日)
   const rawEquityRows = [];
   for (const row of publicForm.data) {
     const marketType = String(row[4] || '').trim();
     const isBond = marketType.includes('央債') || marketType.includes('公債') || marketType.includes('公司債');
     if (isBond) continue;
+    const rowListDate = Engine.parseTwDateToISO(row[11]);
+    const rowDrawDate = Engine.parseTwDateToISO(row[1]);
+    if (rowListDate && rowListDate < todayISO) continue;
+    if (!rowListDate && rowDrawDate && rowDrawDate < todayISO) continue;
     rawEquityRows.push(row);
     if (rawEquityRows.length >= 80) break;
   }
@@ -554,6 +558,7 @@ async function buildLiveLotteryPayload() {
     };
 
     item.status = classifyStatus(item, todayISO);
+    if (item.status === 'completed') continue;
     stocks.push(item);
   }
 
