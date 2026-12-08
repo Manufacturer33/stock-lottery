@@ -162,15 +162,14 @@
     state.viewMode = next;
     document.documentElement.setAttribute('data-view-mode', next);
 
-    const btn = document.getElementById('btn-toggle-view-mode');
-    if (btn) {
+    const desktopBtn = document.getElementById('btn-view-desktop');
+    const mobileBtn = document.getElementById('btn-view-mobile');
+    if (desktopBtn && mobileBtn) {
       const isMobile = next === 'mobile';
-      btn.textContent = isMobile ? '🖥️ 電腦版' : '📱 手機版';
-      btn.setAttribute('aria-pressed', isMobile ? 'true' : 'false');
-      btn.classList.toggle('is-mobile-active', isMobile);
-      btn.title = isMobile
-        ? '目前為手機卡片瀏覽介面，點擊切換回電腦版完整表格'
-        : '目前為電腦版表格介面，點擊切換為適合手機瀏覽的卡片介面';
+      desktopBtn.classList.toggle('active', !isMobile);
+      desktopBtn.setAttribute('aria-pressed', !isMobile ? 'true' : 'false');
+      mobileBtn.classList.toggle('active', isMobile);
+      mobileBtn.setAttribute('aria-pressed', isMobile ? 'true' : 'false');
     }
 
     if (persist) {
@@ -1519,12 +1518,16 @@
       } catch (_) {}
     });
 
-    // Mobile / Desktop View Mode Toggle
-    const viewToggleBtn = document.getElementById('btn-toggle-view-mode');
-    if (viewToggleBtn) {
-      viewToggleBtn.addEventListener('click', () => {
-        const nextMode = state.viewMode === 'mobile' ? 'desktop' : 'mobile';
-        applyViewMode(nextMode, true);
+    // Mobile / Desktop Segmented View Mode Switcher
+    const viewSwitch = document.getElementById('view-mode-switch');
+    if (viewSwitch) {
+      viewSwitch.addEventListener('click', (e) => {
+        const segBtn = e.target.closest('.view-seg-btn');
+        if (!segBtn) return;
+        const targetMode = segBtn.getAttribute('data-mode');
+        if (targetMode && targetMode !== state.viewMode) {
+          applyViewMode(targetMode, true);
+        }
       });
     }
 

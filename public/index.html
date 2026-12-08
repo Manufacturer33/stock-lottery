@@ -28,9 +28,14 @@
         <button id="btn-refresh-data" type="button" class="btn btn-sm">
           ↻ 重新同步報價
         </button>
-        <button id="btn-toggle-view-mode" type="button" class="btn btn-sm btn-view-toggle" aria-pressed="false" title="切換為適合手機瀏覽的卡片介面或電腦版完整表格">
-          📱 手機版
-        </button>
+        <div id="view-mode-switch" class="view-mode-switch" role="group" aria-label="切換顯示版面">
+          <button id="btn-view-desktop" type="button" class="view-seg-btn active" data-mode="desktop" aria-pressed="true" title="目前／切換為電腦版完整表格">
+            🖥️ 電腦版
+          </button>
+          <button id="btn-view-mobile" type="button" class="view-seg-btn" data-mode="mobile" aria-pressed="false" title="目前／切換為手機版卡片介面">
+            📱 手機版
+          </button>
+        </div>
         <button id="btn-toggle-theme" type="button" class="btn btn-sm" aria-label="切換深淺色主題">
           ◑ 深淺主題
         </button>
