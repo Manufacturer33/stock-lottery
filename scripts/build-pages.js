@@ -37,11 +37,9 @@ async function main() {
   // Copy static assets and make paths relative so GitHub Pages subpath (/repo-name/) works seamlessly
   let indexHtml = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf-8');
   indexHtml = indexHtml
-    .replaceAll('href="/favicon.svg"', 'href="./favicon.svg"')
-    .replaceAll('src="/favicon.svg"', 'src="./favicon.svg"')
-    .replaceAll('href="/favicon-32x32.png"', 'href="./favicon-32x32.png"')
-    .replaceAll('href="/favicon.ico"', 'href="./favicon.ico"')
-    .replaceAll('href="/apple-touch-icon.png"', 'href="./apple-touch-icon.png"')
+    .replaceAll('href="/favicon', 'href="./favicon')
+    .replaceAll('src="/favicon', 'src="./favicon')
+    .replaceAll('href="/apple-touch-icon', 'href="./apple-touch-icon')
     .replace('href="/styles.css"', 'href="./styles.css"')
     .replace('src="/lib/lotteryEngine.js"', 'src="./lib/lotteryEngine.js"')
     .replace('src="/app.js"', 'src="./app.js"');
