@@ -15,7 +15,23 @@ async function main() {
   fs.mkdirSync(distLib, { recursive: true });
 
   console.log('Fetching live TWSE / TPEx / 興櫃 data...');
-  const payload = await getLotteryPayload(true);
+  let payload = null;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      payload = await getLotteryPayload(true);
+      if (payload && Array.isArray(payload.stocks) && payload.stocks.length > 0) break;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`Attempt ${attempt} failed: ${err.message}`);
+    }
+    if (attempt < 3) {
+      await new Promise((resolve) => setTimeout(resolve, attempt * 4000));
+    }
+  }
+  if (!payload) {
+    throw lastErr || new Error('Failed to fetch live lottery payload');
+  }
   fs.writeFileSync(path.join(distData, 'snapshot.json'), JSON.stringify(payload, null, 2), 'utf-8');
 
   // Copy static assets and make paths relative so GitHub Pages subpath (/repo-name/) works seamlessly
