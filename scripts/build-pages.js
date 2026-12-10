@@ -3,7 +3,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { getLotteryPayload } = require('../server');
+const { buildLiveLotteryPayload } = require('../server');
 
 async function main() {
   const root = path.join(__dirname, '..');
@@ -14,24 +14,43 @@ async function main() {
   fs.mkdirSync(distData, { recursive: true });
   fs.mkdirSync(distLib, { recursive: true });
 
-  console.log('Fetching live TWSE / TPEx / 興櫃 data...');
+  console.log('Fetching live TWSE / TPEx / 興櫃 / HiStock data...');
   let payload = null;
   let lastErr = null;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      payload = await getLotteryPayload(true);
-      if (payload && Array.isArray(payload.stocks) && payload.stocks.length > 0) break;
+      const fresh = await buildLiveLotteryPayload();
+      if (
+        fresh &&
+        fresh.ok === true &&
+        !fresh.cached &&
+        !fresh.staleWarning &&
+        Array.isArray(fresh.stocks) &&
+        fresh.stocks.length > 0
+      ) {
+        payload = fresh;
+        break;
+      }
+      throw new Error('Empty or stale lottery payload returned');
     } catch (err) {
       lastErr = err;
-      console.warn(`Attempt ${attempt} failed: ${err.message}`);
+      console.warn(`Attempt ${attempt}/${maxAttempts} failed: ${err.message}`);
     }
-    if (attempt < 3) {
+    if (attempt < maxAttempts) {
       await new Promise((resolve) => setTimeout(resolve, attempt * 4000));
     }
   }
   if (!payload) {
-    throw lastErr || new Error('Failed to fetch live lottery payload');
+    throw lastErr || new Error('Failed to fetch live lottery payload after retries');
   }
+
+  const officialCnt = payload.stocks.filter((s) => s.officialApplicants > 0).length;
+  const interimCnt = payload.stocks.filter((s) => s.interimApplicants > 0).length;
+  console.log(
+    `Live payload verified (${payload.todayTW}): ${payload.stocks.length} unlisted stocks ` +
+    `(official counts: ${officialCnt}, HiStock daily cumulative: ${interimCnt}, hiStockTableRows: ${payload.sourceStats?.hiStockCount || 0}).`
+  );
   fs.writeFileSync(path.join(distData, 'snapshot.json'), JSON.stringify(payload, null, 2), 'utf-8');
 
   // Copy static assets and make paths relative so GitHub Pages subpath (/repo-name/) works seamlessly

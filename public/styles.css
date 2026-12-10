@@ -1096,6 +1096,21 @@ body {
   white-space: nowrap;
 }
 
+.app-source-interim {
+  color: var(--relay-color);
+  font-weight: 600;
+}
+
+.app-source-official {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.app-source-override {
+  color: var(--brand-primary);
+  font-weight: 600;
+}
+
 .dates-stack {
   display: flex;
   flex-direction: column;

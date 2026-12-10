@@ -152,21 +152,138 @@ function getTaiwanTodayISO() {
   }).format(new Date());
 }
 
-async function fetchJsonWithTimeout(url, timeoutMs = 12000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0',
-        Accept: 'application/json, text/plain, */*'
+async function fetchJsonWithTimeout(url, timeoutMs = 12000, retries = 0) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'application/json, text/plain, */*'
+        }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, (attempt + 1) * 1500));
       }
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr;
+}
+
+async function fetchTextWithTimeout(url, timeoutMs = 10000, retries = 0) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+        }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      return await res.text();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, (attempt + 1) * 1500));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr;
+}
+
+function parseIsoOrTwDate(raw) {
+  const s = String(raw || '').trim();
+  const isoMatch = s.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+  return Engine.parseTwDateToISO(s);
+}
+
+/**
+ * Parse HiStock public subscription HTML table (https://histock.tw/stock/public.aspx)
+ * to extract real daily post-close cumulative subscription counts during active/pending windows.
+ */
+function parseHiStockPublicTable(html) {
+  const byCodeAndDraw = new Map();
+  const byCodeAndStart = new Map();
+  let count = 0;
+  if (!html || typeof html !== 'string') {
+    return { byCodeAndDraw, byCodeAndStart, count };
+  }
+
+  const tableMatch = html.match(/<table[^>]*class="[^"]*gvTB[^"]*"[^>]*>([\s\S]*?)<\/table>/i);
+  if (!tableMatch) {
+    return { byCodeAndDraw, byCodeAndStart, count };
+  }
+
+  const rowMatches = tableMatch[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi);
+  for (const rowMatch of rowMatches) {
+    const cells = [...rowMatch[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) =>
+      m[1]
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
+    if (cells.length < 12) continue;
+
+    const drawDate = parseIsoOrTwDate(cells[0]);
+    const codeMatch = String(cells[1] || '').match(/^([0-9A-Za-z]+)/);
+    const code = codeMatch ? codeMatch[1].trim() : '';
+    const periodText = String(cells[3] || '').trim(); // e.g. "12/08~12/10"
+    const applicants = Engine.parseCleanNumber(cells[11]);
+    const note = String(cells[13] || '').trim();
+
+    if (!code || !applicants || applicants <= 0) continue;
+
+    const entry = {
+      code,
+      drawDate: drawDate || null,
+      periodText,
+      applicants: Math.round(applicants),
+      note
+    };
+
+    if (drawDate && !byCodeAndDraw.has(`${code}_${drawDate}`)) {
+      byCodeAndDraw.set(`${code}_${drawDate}`, entry);
+      count++;
+    }
+
+    const startMdMatch = periodText.match(/^(\d{1,2})\/(\d{1,2})/);
+    if (startMdMatch) {
+      const startMD = `${startMdMatch[1].padStart(2, '0')}-${startMdMatch[2].padStart(2, '0')}`;
+      const periodKey = `${code}_${startMD}`;
+      if (!byCodeAndStart.has(periodKey)) {
+        byCodeAndStart.set(periodKey, entry);
+      }
+    }
+  }
+
+  return { byCodeAndDraw, byCodeAndStart, count };
+}
+
+async function fetchInterimApplicantCounts() {
+  try {
+    const html = await fetchTextWithTimeout('https://histock.tw/stock/public.aspx', 8000, 1);
+    return parseHiStockPublicTable(html);
+  } catch (_) {
+    return { byCodeAndDraw: new Map(), byCodeAndStart: new Map(), count: 0 };
   }
 }
 
@@ -399,10 +516,11 @@ async function buildLiveLotteryPayload() {
   const todayISO = getTaiwanTodayISO();
   const currentYear = Number(todayISO.slice(0, 4));
 
-  const [publicForm, holidays, auctionMap] = await Promise.all([
-    fetchJsonWithTimeout('https://www.twse.com.tw/rwd/zh/announcement/publicForm?response=json', 10000),
+  const [publicForm, holidays, auctionMap, interimData] = await Promise.all([
+    fetchJsonWithTimeout('https://www.twse.com.tw/rwd/zh/announcement/publicForm?response=json', 12000, 2),
     fetchTaiwanMarketHolidays(currentYear),
-    fetchAuctionReferenceMap()
+    fetchAuctionReferenceMap(),
+    fetchInterimApplicantCounts()
   ]);
 
   if (!publicForm || !Array.isArray(publicForm.data)) {
@@ -432,6 +550,7 @@ async function buildLiveLotteryPayload() {
     fetchAllMarketQuotes(targetEntries),
     fetchRealizedVolatilities(targetEntries)
   ]);
+  sourceStats.hiStockCount = interimData.count || 0;
   const holidaySet = new Set(holidays);
 
   const stocks = [];
@@ -460,6 +579,20 @@ async function buildLiveLotteryPayload() {
     const officialWinRate = Engine.parseCleanNumber(row[16]);
     const cancelNote = String(row[17] || '').trim();
     const isCancelled = cancelNote.length > 0;
+
+    // Match real daily post-close cumulative subscription counts during active/pending windows
+    const startMD = startDate ? startDate.slice(5) : '';
+    const interimMatch =
+      (drawDate ? interimData.byCodeAndDraw.get(`${code}_${drawDate}`) : null) ||
+      (startMD ? interimData.byCodeAndStart.get(`${code}_${startMD}`) : null) ||
+      null;
+    const interimApplicants =
+      officialApplicants === 0 && interimMatch && interimMatch.applicants > 0
+        ? interimMatch.applicants
+        : 0;
+    const interimApplicantsNote = interimApplicants > 0 ? (interimMatch.note || '') : '';
+    const interimApplicantsSource = interimApplicants > 0 ? 'HiStock盤後累計' : null;
+    const defaultApplicants = officialApplicants > 0 ? officialApplicants : interimApplicants;
 
     const dates = Engine.computeSubscriptionDates(
       { startDate, endDate, drawDate, listDate },
@@ -491,7 +624,7 @@ async function buildLiveLotteryPayload() {
     const win = Engine.calcWinRateAndEV({
       underwritingShares,
       subShares,
-      applicantCount: officialApplicants,
+      applicantCount: defaultApplicants,
       grossProfit: spread.grossProfit,
       netProfit: spread.netProfit,
       lockAmount: spread.lockAmount,
@@ -538,6 +671,9 @@ async function buildLiveLotteryPayload() {
       subLots: subShares / 1000,
       officialApplicants,
       officialWinRate,
+      interimApplicants,
+      interimApplicantsNote,
+      interimApplicantsSource,
       cancelNote,
       isCancelled,
       marketPrice,
@@ -693,4 +829,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, getLotteryPayload };
+module.exports = { server, getLotteryPayload, buildLiveLotteryPayload, parseHiStockPublicTable };

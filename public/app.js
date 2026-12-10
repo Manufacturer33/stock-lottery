@@ -276,10 +276,13 @@
       }
       const effectiveMarketPrice = hasPriceOverride ? state.priceOverrides.get(raw.id) : baseMarketPrice;
 
+      const baseApplicants = raw.officialApplicants > 0
+        ? raw.officialApplicants
+        : (raw.interimApplicants > 0 ? raw.interimApplicants : 0);
       const hasAppOverride = state.applicantOverrides.has(raw.id);
       const effectiveApplicants = hasAppOverride
         ? state.applicantOverrides.get(raw.id)
-        : raw.officialApplicants;
+        : baseApplicants;
 
       const dates = LotteryEngine.computeSubscriptionDates(
         {
@@ -346,6 +349,7 @@
         depositDate,
         effectiveMarketPrice,
         hasPriceOverride,
+        baseApplicants,
         effectiveApplicants,
         hasAppOverride,
         ...spread,
@@ -442,6 +446,26 @@
       </div>
       ${riskBadgeHtml}
     `;
+  }
+
+  function buildAppSourceTagHtml(s) {
+    if (s.hasAppOverride) {
+      return '<span class="app-source-override" title="您手動輸入或套用試算的人數（點「還原真實人數」可恢復）">手動試算人數</span>';
+    }
+    if (s.officialApplicants > 0) {
+      return '<span class="app-source-official" title="臺灣證券交易所抽籤日公布之最終總合格件數">證交所合格件</span>';
+    }
+    if (s.interimApplicants > 0) {
+      const isClosed = s.status === 'pending_draw' || s.interimApplicantsNote === '已截止';
+      if (isClosed) {
+        return '<span class="app-source-interim" title="市場盤後統計之 3 日截止累計申購筆數（抽籤日剔除重複及餘額不足後為證交所最終合格件）">3日累計筆數</span>';
+      }
+      return '<span class="app-source-interim" title="截至前一交易日盤後之實際累計申購筆數（申購截止前仍會持續增加）">前日累計筆數</span>';
+    }
+    if (s.status === 'open') {
+      return '首日尚無統計/可試算';
+    }
+    return '尚未開跑/可輸入試算';
   }
 
   function buildWinCellMetaHtml(s) {
@@ -634,9 +658,7 @@
 
       // Applicant count & win rate display
       const appVal = s.effectiveApplicants > 0 ? s.effectiveApplicants : '';
-      const appSourceTag = s.hasAppOverride
-        ? '<span style="color: var(--brand-primary); font-weight:600;">試算人數</span>'
-        : (s.officialApplicants > 0 ? '證交所合格件' : '尚未截止/可輸入試算');
+      const appSourceTag = buildAppSourceTagHtml(s);
 
       const winMetaHtml = buildWinCellMetaHtml(s);
       const evCellHtml = buildEvCellHtml(s);
@@ -939,7 +961,7 @@
       }
     } else {
       document.getElementById('kpi-combo-win').textContent = '待輸入人數';
-      document.getElementById('kpi-combo-ev').textContent = '點上方「依價差熱度預估人數」即可試算勝率';
+      document.getElementById('kpi-combo-ev').textContent = '所選標的尚無人數統計，可點「預估未開跑股人數」或手動輸入試算';
     }
 
     // Update KPI 4: Handling fees & All-win net profit
@@ -1306,23 +1328,28 @@
   }
 
   /**
-   * Smart AI Applicant Estimator for unannounced stocks based on spread % & profit attractiveness
+   * Rough applicant estimator for stocks WITHOUT any real count yet (not started / day 1).
+   * Calibrated on recent real final counts (e.g. 碩禾 42k profit/8萬本金 → 17.8萬件, 天二 21k → 8.8萬件,
+   * 耐特 12.7k/6萬 → 4.8萬件, 貝爾威勒 94k/45萬 → 約 1.8萬件):
+   *   est ≈ 3.6 × 帳面價差 × 本金門檻係數，高本金（> 10 萬）以平方反比大幅過濾散戶。
+   * Never overrides official TWSE counts or real market daily cumulative counts.
    */
+  function estimateApplicantsForStock(s) {
+    const lock = s.lockAmount > 0 ? s.lockAmount : 100000;
+    const capitalFactor = lock > 100000
+      ? Math.pow(100000 / lock, 2)
+      : Math.min(1.4, Math.pow(100000 / lock, 0.2));
+    if (s.hasMarketPrice && s.spreadPct <= 0) return 3000;
+    const profitBasis = s.hasMarketPrice ? Math.max(0, s.grossProfit || 0) : 10000;
+    const raw = 3.6 * profitBasis * capitalFactor;
+    return Math.round(Math.max(3000, Math.min(250000, raw)) / 1000) * 1000;
+  }
+
   function applySmartApplicantEstimate() {
     const computed = getComputedStocks();
     for (const s of computed) {
-      if (s.isCancelled || s.officialApplicants > 0) continue;
-      let est = 55000;
-      if (s.hasMarketPrice) {
-        if (s.grossProfit >= 80000) est = 240000;
-        else if (s.spreadPct >= 50 || s.grossProfit >= 22000) est = 165000;
-        else if (s.spreadPct >= 25 || s.grossProfit >= 12000) est = 115000;
-        else if (s.spreadPct >= 10) est = 68000;
-        else if (s.spreadPct <= 0) est = 12000;
-      } else {
-        est = 75000;
-      }
-      state.applicantOverrides.set(s.id, est);
+      if (s.isCancelled || s.baseApplicants > 0) continue;
+      state.applicantOverrides.set(s.id, estimateApplicantsForStock(s));
     }
     renderAll();
   }
@@ -1518,13 +1545,10 @@
         if (pruned) saveSelectedIds();
       }
 
-      if (!state.initializedApplicantEst) {
-        state.initializedApplicantEst = true;
-        // Pre-populate estimated applicants for unannounced stocks without overwriting user selections
-        applySmartApplicantEstimate();
-      } else {
-        renderAll();
-      }
+      // Real counts (TWSE official / market daily cumulative) are used directly; stocks without any
+      // statistics stay blank instead of being auto-filled with guesses (use the estimator button on demand).
+      state.initializedApplicantEst = true;
+      renderAll();
     } catch (err) {
       statusText.textContent = `連線異常：${err.message}`;
       renderAll();
@@ -1765,7 +1789,7 @@
     document.getElementById('btn-sim-smart').addEventListener('click', applySmartApplicantEstimate);
     document.getElementById('btn-sim-80k').addEventListener('click', () => {
       for (const s of getComputedStocks()) {
-        if (!s.isCancelled && s.officialApplicants === 0) state.applicantOverrides.set(s.id, 80000);
+        if (!s.isCancelled && s.baseApplicants === 0) state.applicantOverrides.set(s.id, 80000);
       }
       renderAll();
     });

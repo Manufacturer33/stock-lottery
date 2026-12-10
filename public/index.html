@@ -270,18 +270,18 @@
             </div>
 
             <div class="sim-preset-group">
-              <span class="group-label" title="尚未截止前證交所總合格件為 0，可一鍵帶入預估申購人數或在表格單獨輸入">申購期間人數試算：</span>
-              <button id="btn-sim-smart" type="button" class="btn btn-soft btn-sm">
-                依價差熱度預估人數
+              <span class="group-label" title="申購中與待抽籤標的會自動同步市場盤後累計筆數；尚未開跑標的留空，可在此一鍵估算或於表格單獨輸入">人數模擬試算：</span>
+              <button id="btn-sim-smart" type="button" class="btn btn-soft btn-sm" title="僅對尚無證交所合格件與盤後累計筆數的新股，依價差與本金門檻估算參考人數（不覆蓋真實人數）">
+                預估未開跑股人數
               </button>
-              <button id="btn-sim-80k" type="button" class="btn btn-sm">
-                未公布統一帶入 8 萬人
+              <button id="btn-sim-80k" type="button" class="btn btn-sm" title="僅對尚無統計的新股統一帶入 8 萬人試算">
+                未統計帶入 8 萬人
               </button>
-              <button id="btn-sim-180k" type="button" class="btn btn-sm">
-                熱門 18 萬人壓力測試
+              <button id="btn-sim-180k" type="button" class="btn btn-sm" title="對尚未抽籤的標的統一套用 18 萬人情境，壓力測試熱門搶抽下的期望值">
+                18 萬人壓力測試
               </button>
-              <button id="btn-sim-reset" type="button" class="btn btn-sm">
-                還原證交所官方人數
+              <button id="btn-sim-reset" type="button" class="btn btn-sm" title="清除手動試算，還原證交所合格件與市場盤後累計筆數">
+                還原真實人數
               </button>
             </div>
           </div>
@@ -304,7 +304,9 @@
                 <th class="num" title="顯示即時價差 %、帳面/實拿獲利，以及依近3月實測日波動率與扣款至撥券交易日數估算之中籤破發機率（零漂移模型）">
                   目前價差 % / 破發率
                 </th>
-                <th class="num">申購人數（可輸入）/ 中籤率</th>
+                <th class="num" title="抽籤完成後顯示證交所最終合格件；申購期間與待抽籤自動同步市場盤後累計申購筆數；尚未開跑或首日尚無統計則留空，可手動輸入試算">
+                  申購人數（可輸入）/ 中籤率
+                </th>
                 <th class="num sortable-th" id="th-sort-ev" title="公式：中籤率 × 實拿淨利 - 未中籤機率 × $20 手續費（點擊可依總期望值排序）">
                   期望值 (EV) <span id="ev-sort-indicator">⇅</span>
                 </th>
