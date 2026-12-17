@@ -634,24 +634,25 @@
         : '';
 
       let priceSourceLabel = '點擊輸入參考價';
+      const qtSuffix = s.quoteTime ? ` ${s.quoteTime}` : '';
       if (s.hasPriceOverride) {
         priceSourceLabel = '手動微調價';
       } else if (s.isEmergingQuote) {
         if (state.esbPriceBasis === 'avg' && s.esbAvgPrice > 0) {
           priceSourceLabel = s.esbLatestPrice
-            ? `興櫃均價 (成交 $${fmtPrice.format(s.esbLatestPrice)})`
-            : '興櫃加權均價';
+            ? `興櫃均價${qtSuffix} (成交 $${fmtPrice.format(s.esbLatestPrice)})`
+            : `興櫃加權均價${qtSuffix}`;
         } else {
           priceSourceLabel = s.esbAvgPrice
-            ? `興櫃報價 (均價 $${fmtPrice.format(s.esbAvgPrice)})`
-            : '興櫃報價';
+            ? `興櫃即時${qtSuffix} (均價 $${fmtPrice.format(s.esbAvgPrice)})`
+            : `興櫃即時${qtSuffix}`;
         }
       } else if (s.isDirectKY) {
         priceSourceLabel = s.auctionFloorPrice
           ? `KY免興櫃｜底價 $${fmtPrice.format(s.auctionFloorPrice)}`
           : 'KY外國企業免興櫃';
       } else if (s.priceSource) {
-        priceSourceLabel = s.priceSource;
+        priceSourceLabel = `${s.priceSource}${qtSuffix}`;
       }
 
       const spreadCellHtml = buildSpreadCellHtml(s);
@@ -1465,13 +1466,145 @@
     }
   }
 
+  function formatTaipeiDateTime(unixSec) {
+    const ts = Number(unixSec);
+    if (!Number.isFinite(ts) || ts <= 0) return { quoteDate: null, quoteTime: null };
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(new Date(ts * 1000));
+      const get = (t) => parts.find((p) => p.type === t)?.value || '';
+      const y = get('year');
+      const m = get('month');
+      const d = get('day');
+      const hh = get('hour');
+      const mm = get('minute');
+      return {
+        quoteDate: y && m && d ? `${y}-${m}-${d}` : null,
+        quoteTime: hh && mm ? `${hh}:${mm}` : null
+      };
+    } catch (_) {
+      return { quoteDate: null, quoteTime: null };
+    }
+  }
+
   /**
-   * Fetch Live Data from Server API
+   * Fetch live real-time quotes directly from browser (works on static GitHub Pages via CORS!)
+   * Covers 上市 / 上櫃 (TWS:code:STOCK) and 興櫃 ESB (TWG:code:STOCK) in one sub-second request.
+   */
+  async function refreshLiveQuotesInBrowser(stocks) {
+    const active = (stocks || []).filter((s) => s && !s.isCancelled && s.code);
+    if (active.length === 0) return { updatedCount: 0 };
+
+    const uniqueCodes = Array.from(new Set(active.map((s) => String(s.code).trim()).filter(Boolean)));
+    const symbols = [];
+    for (const code of uniqueCodes) {
+      symbols.push(`TWS:${code}:STOCK`, `TWG:${code}:STOCK`);
+    }
+
+    const liveMap = new Map();
+    const chunkSize = 40;
+    for (let i = 0; i < symbols.length; i += chunkSize) {
+      const chunk = symbols.slice(i, i + chunkSize);
+      const url = `https://ws.api.cnyes.com/ws/api/v1/quote/quotes/${encodeURIComponent(chunk.join(','))}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+        if (!res.ok) continue;
+        const json = await res.json();
+        if (!json || !Array.isArray(json.data)) continue;
+        for (const d of json.data) {
+          const sym = String(d?.['0'] || '').trim();
+          const parts = sym.split(':');
+          if (parts.length < 2) continue;
+          const market = parts[0];
+          const code = parts[1].trim();
+          if (!code || (market !== 'TWS' && market !== 'TWG')) continue;
+
+          const last = LotteryEngine.parseCleanNumber(d['6']);
+          const prevClose = LotteryEngine.parseCleanNumber(d['21']);
+          const price = (last && last > 0) ? last : ((prevClose && prevClose > 0) ? prevClose : null);
+          if (!price) continue;
+
+          const isEmerging = market === 'TWG';
+          let esbLatestPrice = null;
+          let esbAvgPrice = null;
+          if (isEmerging) {
+            esbLatestPrice = price;
+            const shares = LotteryEngine.parseCleanNumber(d['200013']) || LotteryEngine.parseCleanNumber(d['800001']) || 0;
+            const turnover = LotteryEngine.parseCleanNumber(d['200067']) || 0;
+            if (shares > 0 && turnover > 0) {
+              esbAvgPrice = Number((turnover / shares).toFixed(2));
+            } else {
+              esbAvgPrice = (prevClose && prevClose > 0) ? prevClose : price;
+            }
+          }
+
+          const { quoteDate, quoteTime } = formatTaipeiDateTime(d['200007']);
+          const existing = liveMap.get(code);
+          // Prefer TWS (上市/上櫃) over TWG (興櫃) if a stock just listed today
+          if (!existing || (existing.market === 'TWG' && market === 'TWS')) {
+            liveMap.set(code, {
+              market,
+              price,
+              esbLatestPrice,
+              esbAvgPrice,
+              isEmerging,
+              quoteDate,
+              quoteTime
+            });
+          }
+        }
+      } catch (_) {
+        // Non-fatal: gracefully keep snapshot quotes if browser cannot reach live quote API
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    let updatedCount = 0;
+    for (const s of stocks) {
+      const rt = liveMap.get(String(s.code || '').trim());
+      if (!rt) continue;
+      // Do not overwrite a newer snapshot date with an older date
+      if (s.quoteDate && rt.quoteDate && rt.quoteDate < s.quoteDate) continue;
+
+      s.marketPrice = rt.price;
+      s.isEmergingQuote = rt.isEmerging;
+      s.esbLatestPrice = rt.esbLatestPrice;
+      s.esbAvgPrice = rt.esbAvgPrice;
+      s.quoteDate = rt.quoteDate || s.quoteDate;
+      s.quoteTime = rt.quoteTime || s.quoteTime || null;
+      if (rt.isEmerging) {
+        s.priceSource = '興櫃即時';
+      } else if (String(s.marketType || '').includes('上櫃')) {
+        s.priceSource = '上櫃即時';
+      } else if (String(s.marketType || '').includes('上市')) {
+        s.priceSource = '上市即時';
+      } else {
+        s.priceSource = '即時報價';
+      }
+      s.isDirectKY = false;
+      updatedCount++;
+    }
+
+    return { updatedCount };
+  }
+
+  /**
+   * Fetch Live Data from Server API / Static Snapshot + Real-Time Browser Quotes
    */
   async function loadLotteryData(forceRefresh = false) {
     const statusText = document.getElementById('sync-status-text');
     const refreshBtn = document.getElementById('btn-refresh-data');
-    statusText.textContent = forceRefresh ? '正在向證交所／櫃買中心更新即時報價...' : '載入證交所公開申購日程中...';
+    statusText.textContent = forceRefresh ? '正在更新最新即時報價與申購名單...' : '載入公開申購日程與即時報價中...';
     refreshBtn.disabled = true;
 
     try {
@@ -1507,15 +1640,16 @@
       const rawStocks = Array.isArray(data.stocks) ? data.stocks : [];
       state.officialStocks = rawStocks.filter((s) => !isAlreadyListed(s, effectiveToday));
 
-      const fetchedTime = new Intl.DateTimeFormat('zh-TW', {
+      const formatShortTW = (dateObj) => new Intl.DateTimeFormat('zh-TW', {
         timeZone: 'Asia/Taipei',
         month: '2-digit',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false
-      }).format(new Date(data.fetchedAt));
-      statusText.textContent = `已同步證交所・櫃買・興櫃 (${fetchedTime} 台北)`;
+      }).format(dateObj);
+
+      const snapTime = formatShortTW(new Date(data.fetchedAt));
 
       // Pre-fill sandbox default dates based on Taiwan today
       const custEnd = document.getElementById('cust-end-date');
@@ -1545,10 +1679,19 @@
         if (pruned) saveSelectedIds();
       }
 
-      // Real counts (TWSE official / market daily cumulative) are used directly; stocks without any
-      // statistics stay blank instead of being auto-filled with guesses (use the estimator button on demand).
+      // Render snapshot immediately so page is instant, then overlay real-time browser quotes
       state.initializedApplicantEst = true;
+      statusText.textContent = `已載入名單 (${snapTime})，正在更新即時報價...`;
       renderAll();
+
+      const liveRes = await refreshLiveQuotesInBrowser(state.officialStocks);
+      if (liveRes.updatedCount > 0) {
+        const liveTime = formatShortTW(new Date());
+        statusText.textContent = `即時報價已更新 (${liveTime} 台北)｜名單同步 ${snapTime}`;
+        renderAll();
+      } else {
+        statusText.textContent = `已同步證交所・櫃買・興櫃 (${snapTime} 台北)`;
+      }
     } catch (err) {
       statusText.textContent = `連線異常：${err.message}`;
       renderAll();

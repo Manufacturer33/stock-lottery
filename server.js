@@ -212,7 +212,143 @@ function parseIsoOrTwDate(raw) {
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
+  const compactGregorian = s.match(/^(20\d{2})(\d{2})(\d{2})$/);
+  if (compactGregorian) {
+    return `${compactGregorian[1]}-${compactGregorian[2]}-${compactGregorian[3]}`;
+  }
   return Engine.parseTwDateToISO(s);
+}
+
+function formatTaiwanDateTimeFromUnix(unixSec) {
+  const ts = Number(unixSec);
+  if (!Number.isFinite(ts) || ts <= 0) return { quoteDate: null, quoteTime: null };
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Taipei',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date(ts * 1000));
+    const get = (t) => parts.find((p) => p.type === t)?.value || '';
+    const y = get('year');
+    const m = get('month');
+    const d = get('day');
+    const hh = get('hour');
+    const mm = get('minute');
+    return {
+      quoteDate: y && m && d ? `${y}-${m}-${d}` : null,
+      quoteTime: hh && mm ? `${hh}:${mm}` : null
+    };
+  } catch (_) {
+    return { quoteDate: null, quoteTime: null };
+  }
+}
+
+/**
+ * Parse a single quote object from Anue (鉅亨網 ws.api.cnyes.com) covering:
+ * - TWS:XXXX:STOCK (上市 / 上櫃 real-time & closing quotes)
+ * - TWG:XXXX:STOCK (興櫃 ESB real-time price + exact intraday VWAP = turnover / shares)
+ */
+function parseCnyesQuoteItem(d, marketTypeHint = '') {
+  if (!d || typeof d !== 'object') return null;
+  const sym = String(d['0'] || '').trim();
+  const parts = sym.split(':');
+  if (parts.length < 2) return null;
+  const market = parts[0];
+  const code = parts[1].trim();
+  if (!code || (market !== 'TWS' && market !== 'TWG')) return null;
+
+  const last = Engine.parseCleanNumber(d['6']);
+  const prevClose = Engine.parseCleanNumber(d['21']);
+  const price = (last && last > 0) ? last : ((prevClose && prevClose > 0) ? prevClose : null);
+  if (!price) return null;
+
+  const isEmerging = market === 'TWG';
+  let esbLatestPrice = null;
+  let esbAvgPrice = null;
+  if (isEmerging) {
+    esbLatestPrice = price;
+    const shares = Engine.parseCleanNumber(d['200013']) || Engine.parseCleanNumber(d['800001']) || 0;
+    const turnover = Engine.parseCleanNumber(d['200067']) || 0;
+    if (shares > 0 && turnover > 0) {
+      esbAvgPrice = Number((turnover / shares).toFixed(2));
+    } else if (prevClose && prevClose > 0) {
+      esbAvgPrice = prevClose;
+    } else {
+      esbAvgPrice = price;
+    }
+  }
+
+  const { quoteDate, quoteTime } = formatTaiwanDateTimeFromUnix(d['200007']);
+  let source = '即時報價';
+  if (isEmerging) {
+    source = '興櫃即時';
+  } else if (String(marketTypeHint).includes('上櫃')) {
+    source = '上櫃即時';
+  } else if (String(marketTypeHint).includes('上市')) {
+    source = '上市即時';
+  }
+
+  return {
+    code,
+    market,
+    price,
+    change: Engine.parseCleanNumber(d['11']),
+    esbLatestPrice,
+    esbAvgPrice,
+    prevRef: prevClose && prevClose > 0 ? prevClose : null,
+    isEmerging,
+    source,
+    quoteDate,
+    quoteTime
+  };
+}
+
+/**
+ * Batch fetch real-time quotes across 上市/上櫃 (TWS) & 興櫃 (TWG) in 1 fast call.
+ * Solves stale intraday STOCK_DAY_ALL (previous day's close) and slow TPEx ESB timeouts.
+ */
+async function fetchCnyesRealtimeQuotes(targetEntries = []) {
+  const result = new Map();
+  const marketTypeByCode = new Map();
+  const uniqueCodes = [];
+  for (const entry of targetEntries) {
+    const code = String(entry?.code || '').trim();
+    if (!code || marketTypeByCode.has(code)) continue;
+    marketTypeByCode.set(code, String(entry?.marketType || ''));
+    uniqueCodes.push(code);
+  }
+  if (uniqueCodes.length === 0) return result;
+
+  const symbols = [];
+  for (const code of uniqueCodes) {
+    symbols.push(`TWS:${code}:STOCK`, `TWG:${code}:STOCK`);
+  }
+
+  const chunkSize = 40;
+  for (let i = 0; i < symbols.length; i += chunkSize) {
+    const chunk = symbols.slice(i, i + chunkSize);
+    const url = `https://ws.api.cnyes.com/ws/api/v1/quote/quotes/${encodeURIComponent(chunk.join(','))}`;
+    try {
+      const json = await fetchJsonWithTimeout(url, 8000, 1);
+      if (json && Array.isArray(json.data)) {
+        for (const rawItem of json.data) {
+          const parsed = parseCnyesQuoteItem(rawItem, marketTypeByCode.get(String(rawItem?.['0'] || '').split(':')[1] || ''));
+          if (!parsed) continue;
+          const existing = result.get(parsed.code);
+          // Prefer TWS (上市/上櫃) over TWG (興櫃) if a stock just graduated to mainboard today
+          if (!existing || (existing.market === 'TWG' && parsed.market === 'TWS')) {
+            result.set(parsed.code, parsed);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  return result;
 }
 
 /**
@@ -357,13 +493,17 @@ async function fetchAuctionReferenceMap() {
 }
 
 /**
- * Fast Yahoo Finance fallback for any target codes missing from bulk TWSE/TPEx responses
+ * Fast Yahoo Finance fallback for any target codes still missing or stale after primary real-time & bulk sources
  * (Covers 興櫃 .TWO, 上櫃 .TWO, and 上市 .TW in < 1.5s!)
  */
-async function fillMissingQuotesViaYahoo(quotesMap, targetEntries) {
+async function fillMissingQuotesViaYahoo(quotesMap, targetEntries, todayISO = null, realtimeCovered = new Set()) {
   await Promise.allSettled(
     targetEntries.map(async ({ code, marketType }) => {
-      if (quotesMap.has(code) && quotesMap.get(code).price > 0) return;
+      if (realtimeCovered.has(code)) return;
+      const existing = quotesMap.get(code);
+      const isFreshToday = existing && existing.price > 0 && todayISO && existing.quoteDate === todayISO;
+      if (isFreshToday) return;
+
       const suffixes = marketType.includes('上市') && !marketType.includes('初上市')
         ? ['.TW', '.TWO']
         : ['.TWO', '.TW'];
@@ -376,15 +516,21 @@ async function fillMissingQuotesViaYahoo(quotesMap, targetEntries) {
           const meta = j?.chart?.result?.[0]?.meta;
           const p = Engine.parseCleanNumber(meta?.regularMarketPrice);
           if (p && p > 0) {
+            const { quoteDate, quoteTime } = formatTaiwanDateTimeFromUnix(meta?.regularMarketTime);
+            // Only replace existing quote if missing or Yahoo has an equal/newer date
+            if (existing && existing.price > 0 && existing.quoteDate && quoteDate && quoteDate < existing.quoteDate) {
+              return;
+            }
             const isEmerging = marketType.includes('初上市') || marketType.includes('初上櫃') || marketType.includes('興櫃');
+            const prevClose = Engine.parseCleanNumber(meta?.chartPreviousClose);
             quotesMap.set(code, {
               price: p,
-              esbAvgPrice: Engine.parseCleanNumber(meta?.chartPreviousClose) || p,
+              esbLatestPrice: isEmerging ? p : null,
+              esbAvgPrice: isEmerging ? (existing?.esbAvgPrice || prevClose || p) : null,
               isEmerging,
-              source: isEmerging ? '興櫃報價' : (suffix === '.TWO' ? '上櫃收盤' : '上市收盤'),
-              quoteDate: meta?.regularMarketTime
-                ? new Date(meta.regularMarketTime * 1000).toISOString().slice(0, 10)
-                : null
+              source: isEmerging ? '興櫃即時' : (suffix === '.TWO' ? '上櫃即時' : '上市即時'),
+              quoteDate,
+              quoteTime
             });
             return;
           }
@@ -396,19 +542,21 @@ async function fillMissingQuotesViaYahoo(quotesMap, targetEntries) {
 
 /**
  * Fetch live stock quotes across ALL THREE Taiwan equity markets:
- * 1. TPEx Emerging Stock Market (興櫃 ESB — fetched BEFORE heavy TPEx mainboard to prevent host throttling!)
- * 2. TPEx Mainboard (上櫃)
- * 3. TWSE Listed (上市)
+ * 1. Anue (鉅亨網) real-time batch API across 上市/上櫃 (TWS) & 興櫃 (TWG) — fresh intraday & close!
+ * 2. TPEx Emerging Stock Market (興櫃 ESB)
+ * 3. TPEx Mainboard (上櫃)
+ * 4. TWSE Listed (上市)
  * + Persistent cache retention & Yahoo Finance .TWO/.TW fallback!
  */
-async function fetchAllMarketQuotes(targetStockEntries = []) {
+async function fetchAllMarketQuotes(targetStockEntries = [], todayISO = getTaiwanTodayISO()) {
   // Start with persistent last-known-good quotes so transient network errors never blank out prices
   const quotes = loadPersistentQuotesMap();
 
-  // Fetch TWSE Listed & TPEx 興櫃 (ESB) first in parallel (different hosts, small fast payloads)
-  const [twseRes, tpexEsbRes] = await Promise.allSettled([
+  // Fetch TWSE Listed, TPEx 興櫃 (ESB), and cnyes real-time target quotes in parallel
+  const [twseRes, tpexEsbRes, cnyesRes] = await Promise.allSettled([
     fetchJsonWithTimeout('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', 12000),
-    fetchJsonWithTimeout('https://www.tpex.org.tw/openapi/v1/tpex_esb_latest_statistics', 12000)
+    fetchJsonWithTimeout('https://www.tpex.org.tw/openapi/v1/tpex_esb_latest_statistics', 9000),
+    fetchCnyesRealtimeQuotes(targetStockEntries)
   ]);
 
   let esbCount = 0;
@@ -430,7 +578,8 @@ async function fetchAllMarketQuotes(targetStockEntries = []) {
           prevRef: prevAvg || avg || price,
           isEmerging: true,
           source: '興櫃報價',
-          quoteDate: Engine.parseTwDateToISO(row.Date)
+          quoteDate: parseIsoOrTwDate(row.Date),
+          quoteTime: row.Time ? `${String(row.Time).slice(0, 2)}:${String(row.Time).slice(2, 4)}` : null
         });
       }
     }
@@ -444,7 +593,7 @@ async function fetchAllMarketQuotes(targetStockEntries = []) {
       15000
     );
     if (tpexMainVal?.tables?.[0]?.data) {
-      const quoteDate = Engine.parseTwDateToISO(tpexMainVal.date);
+      const quoteDate = parseIsoOrTwDate(tpexMainVal.date);
       for (const row of tpexMainVal.tables[0].data) {
         const code = String(row[0] || '').trim();
         if (!code || code.length > 6) continue;
@@ -456,7 +605,8 @@ async function fetchAllMarketQuotes(targetStockEntries = []) {
             change: Engine.parseCleanNumber(row[3]),
             isEmerging: false,
             source: '上櫃收盤',
-            quoteDate
+            quoteDate,
+            quoteTime: null
           });
         }
       }
@@ -477,15 +627,30 @@ async function fetchAllMarketQuotes(targetStockEntries = []) {
           change: Engine.parseCleanNumber(row.Change),
           isEmerging: false,
           source: '上市收盤',
-          quoteDate: Engine.parseTwDateToISO(row.Date)
+          quoteDate: parseIsoOrTwDate(row.Date),
+          quoteTime: null
         });
       }
     }
   }
 
-  // Fallback via Yahoo Finance (.TWO / .TW) for any target lottery stock still missing a quote
+  // Overlay fresh real-time quotes from cnyes (fixes stale intraday STOCK_DAY_ALL & slow TPEx ESB!)
+  const realtimeCovered = new Set();
+  if (cnyesRes.status === 'fulfilled' && cnyesRes.value instanceof Map) {
+    for (const [code, rtQuote] of cnyesRes.value.entries()) {
+      const existing = quotes.get(code);
+      // Do not regress a newer date with an older timestamp
+      if (existing && existing.quoteDate && rtQuote.quoteDate && rtQuote.quoteDate < existing.quoteDate) {
+        continue;
+      }
+      quotes.set(code, rtQuote);
+      realtimeCovered.add(code);
+    }
+  }
+
+  // Fallback via Yahoo Finance (.TWO / .TW) for any target lottery stock still missing or stale
   if (targetStockEntries.length > 0) {
-    await fillMissingQuotesViaYahoo(quotes, targetStockEntries);
+    await fillMissingQuotesViaYahoo(quotes, targetStockEntries, todayISO, realtimeCovered);
   }
 
   savePersistentQuotesMap(quotes);
@@ -496,6 +661,7 @@ async function fetchAllMarketQuotes(targetStockEntries = []) {
       twseCount,
       tpexMainCount: tpexCount,
       tpexEsbCount: esbCount,
+      cnyesCount: realtimeCovered.size,
       cachedTotalSymbols: quotes.size
     }
   };
@@ -547,7 +713,7 @@ async function buildLiveLotteryPayload() {
   }));
 
   const [{ quotes, sourceStats }, volMap] = await Promise.all([
-    fetchAllMarketQuotes(targetEntries),
+    fetchAllMarketQuotes(targetEntries, todayISO),
     fetchRealizedVolatilities(targetEntries)
   ]);
   sourceStats.hiStockCount = interimData.count || 0;
@@ -682,6 +848,7 @@ async function buildLiveLotteryPayload() {
       isEmergingQuote: Boolean(quoteInfo?.isEmerging),
       priceSource: quoteInfo ? quoteInfo.source : (isDirectKY ? 'KY免興櫃直上' : null),
       quoteDate: quoteInfo ? quoteInfo.quoteDate : null,
+      quoteTime: quoteInfo ? (quoteInfo.quoteTime || null) : null,
       auctionFloorPrice: auctionInfo?.floorPrice || null,
       auctionAvgPrice: auctionInfo?.avgBidPrice || null,
       realizedDailyVol: volInfo ? volInfo.dailyVol : null,
@@ -829,4 +996,11 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, getLotteryPayload, buildLiveLotteryPayload, parseHiStockPublicTable };
+module.exports = {
+  server,
+  getLotteryPayload,
+  buildLiveLotteryPayload,
+  parseHiStockPublicTable,
+  parseCnyesQuoteItem,
+  parseIsoOrTwDate
+};

@@ -49,7 +49,7 @@ async function main() {
   const interimCnt = payload.stocks.filter((s) => s.interimApplicants > 0).length;
   console.log(
     `Live payload verified (${payload.todayTW}): ${payload.stocks.length} unlisted stocks ` +
-    `(official counts: ${officialCnt}, HiStock daily cumulative: ${interimCnt}, hiStockTableRows: ${payload.sourceStats?.hiStockCount || 0}).`
+    `(realtime quotes: ${payload.sourceStats?.cnyesCount || 0}, official counts: ${officialCnt}, HiStock daily cumulative: ${interimCnt}, hiStockTableRows: ${payload.sourceStats?.hiStockCount || 0}).`
   );
   fs.writeFileSync(path.join(distData, 'snapshot.json'), JSON.stringify(payload, null, 2), 'utf-8');
 
