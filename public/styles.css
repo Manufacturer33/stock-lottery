@@ -809,8 +809,7 @@ body {
   border-top: 1px solid var(--border-hairline);
 }
 
-.quick-select-group,
-.sim-preset-group {
+.quick-select-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1103,11 +1102,6 @@ body {
 
 .app-source-official {
   color: var(--text-secondary);
-  font-weight: 600;
-}
-
-.app-source-override {
-  color: var(--brand-primary);
   font-weight: 600;
 }
 
@@ -1885,13 +1879,11 @@ html[data-view-mode='mobile'] body {
   gap: 0.6rem;
 }
 
-[data-view-mode='mobile'] .quick-select-group,
-[data-view-mode='mobile'] .sim-preset-group {
+[data-view-mode='mobile'] .quick-select-group {
   width: 100%;
 }
 
-[data-view-mode='mobile'] .quick-select-group .btn,
-[data-view-mode='mobile'] .sim-preset-group .btn {
+[data-view-mode='mobile'] .quick-select-group .btn {
   font-size: 0.74rem;
   padding: 0.32rem 0.56rem;
   white-space: normal;
@@ -2155,6 +2147,11 @@ html[data-view-mode='mobile'] body {
   font-size: 0.84rem;
   padding: 0.34rem 0.45rem;
   text-align: right;
+}
+
+.m-app-value {
+  font-size: 1rem;
+  padding: 0.15rem 0;
 }
 
 .m-input-field .cell-sub {

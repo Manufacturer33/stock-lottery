@@ -140,7 +140,7 @@
             <div class="kpi-box">
               <div class="kpi-label">組合至少中 1 籤機率 ＆ 總期望值</div>
               <div class="kpi-value" id="kpi-combo-win">--</div>
-              <div class="kpi-sub" id="kpi-combo-ev">輸入或套用預估申購人數即可計算</div>
+              <div class="kpi-sub" id="kpi-combo-ev">待真實申購人數公布後計算</div>
             </div>
             <div class="kpi-box">
               <div class="kpi-label">總手續費成本 ／ 若全中總淨利</div>
@@ -268,22 +268,6 @@
                 ✕ 清空勾選
               </button>
             </div>
-
-            <div class="sim-preset-group">
-              <span class="group-label" title="申購中與待抽籤標的會自動同步市場盤後累計筆數；尚未開跑標的留空，可在此一鍵估算或於表格單獨輸入">人數模擬試算：</span>
-              <button id="btn-sim-smart" type="button" class="btn btn-soft btn-sm" title="僅對尚無證交所合格件與盤後累計筆數的新股，依價差與本金門檻估算參考人數（不覆蓋真實人數）">
-                預估未開跑股人數
-              </button>
-              <button id="btn-sim-80k" type="button" class="btn btn-sm" title="僅對尚無統計的新股統一帶入 8 萬人試算">
-                未統計帶入 8 萬人
-              </button>
-              <button id="btn-sim-180k" type="button" class="btn btn-sm" title="對尚未抽籤的標的統一套用 18 萬人情境，壓力測試熱門搶抽下的期望值">
-                18 萬人壓力測試
-              </button>
-              <button id="btn-sim-reset" type="button" class="btn btn-sm" title="清除手動試算，還原證交所合格件與市場盤後累計筆數">
-                還原真實人數
-              </button>
-            </div>
           </div>
         </div>
       </section>
@@ -304,8 +288,8 @@
                 <th class="num" title="顯示即時價差 %、帳面/實拿獲利，以及依近3月實測日波動率與扣款至撥券交易日數估算之中籤破發機率（零漂移模型）">
                   目前價差 % / 破發率
                 </th>
-                <th class="num" title="抽籤完成後顯示證交所最終合格件；申購期間與待抽籤自動同步市場盤後累計申購筆數；尚未開跑或首日尚無統計則留空，可手動輸入試算">
-                  申購人數（可輸入）/ 中籤率
+                <th class="num" title="抽籤完成後顯示證交所最終合格件；申購期間與待抽籤顯示市場盤後實際累計申購筆數；尚未開跑或首日尚無統計則不計算">
+                  真實申購人數 / 中籤率
                 </th>
                 <th class="num sortable-th" id="th-sort-ev" title="公式：中籤率 × 實拿淨利 - 未中籤機率 × $20 手續費（點擊可依總期望值排序）">
                   期望值 (EV) <span id="ev-sort-indicator">⇅</span>
@@ -511,7 +495,7 @@
             <p>散戶最常查詢的免費網頁版日程表，將上市、上櫃、興櫃轉上市櫃集中在一張表。</p>
             <ul class="feature-check-list">
               <li><strong>好用亮點：</strong>紅底高亮標示高獲利標的、同時顯示承銷張數與總合格件數。</li>
-              <li><strong>痛點缺口：</strong>無多檔資金重疊試算；申購截止前中籤率僅顯示 0%，無法手動輸入暫估人數試算。</li>
+              <li><strong>痛點缺口：</strong>無多檔資金重疊試算、無扣稅費後期望值與破發風險評估。</li>
             </ul>
           </div>
 

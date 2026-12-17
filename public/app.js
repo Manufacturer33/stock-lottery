@@ -18,7 +18,6 @@
     customStocks: [],
     selectedIds: new Set(),
     priceOverrides: new Map(),     // stock.id -> number
-    applicantOverrides: new Map(), // stock.id -> number
     filterMode: 'active_and_recent',
     searchQuery: '',
     maxBreakRiskPct: null,         // null (all) | 15 | 5
@@ -33,8 +32,7 @@
     viewMode: 'desktop',           // 'desktop' | 'mobile'
     mobileDetailsExpanded: false,
     mobileFiltersExpanded: false,
-    hasSavedSelection: false,
-    initializedApplicantEst: false
+    hasSavedSelection: false
   };
 
   // Formatters
@@ -279,10 +277,8 @@
       const baseApplicants = raw.officialApplicants > 0
         ? raw.officialApplicants
         : (raw.interimApplicants > 0 ? raw.interimApplicants : 0);
-      const hasAppOverride = state.applicantOverrides.has(raw.id);
-      const effectiveApplicants = hasAppOverride
-        ? state.applicantOverrides.get(raw.id)
-        : baseApplicants;
+      // 只使用真實人數：證交所最終合格件 > 市場盤後累計申購筆數；無資料則為 0（不估算）
+      const effectiveApplicants = baseApplicants;
 
       const dates = LotteryEngine.computeSubscriptionDates(
         {
@@ -351,7 +347,6 @@
         hasPriceOverride,
         baseApplicants,
         effectiveApplicants,
-        hasAppOverride,
         ...spread,
         ...win,
         ...risk,
@@ -449,9 +444,6 @@
   }
 
   function buildAppSourceTagHtml(s) {
-    if (s.hasAppOverride) {
-      return '<span class="app-source-override" title="您手動輸入或套用試算的人數（點「還原真實人數」可恢復）">手動試算人數</span>';
-    }
     if (s.officialApplicants > 0) {
       return '<span class="app-source-official" title="臺灣證券交易所抽籤日公布之最終總合格件數">證交所合格件</span>';
     }
@@ -463,9 +455,15 @@
       return '<span class="app-source-interim" title="截至前一交易日盤後之實際累計申購筆數（申購截止前仍會持續增加）">前日累計筆數</span>';
     }
     if (s.status === 'open') {
-      return '首日尚無統計/可試算';
+      return '首日尚無統計';
     }
-    return '尚未開跑/可輸入試算';
+    return '尚未開跑';
+  }
+
+  function buildApplicantValueHtml(s) {
+    return s.effectiveApplicants > 0
+      ? `<span class="mono" style="font-weight: 700;">${fmtInt.format(s.effectiveApplicants)}</span>`
+      : '<span class="cell-sub">—</span>';
   }
 
   function buildWinCellMetaHtml(s) {
@@ -480,7 +478,7 @@
         <div class="cell-sub">共 ${fmtInt.format(s.quotaCount)} 籤${multiNote}</div>
       `;
     }
-    return `<div class="cell-sub">共 ${fmtInt.format(s.quotaCount)} 籤｜輸入人數算中籤率</div>`;
+    return `<div class="cell-sub">共 ${fmtInt.format(s.quotaCount)} 籤｜待公布人數</div>`;
   }
 
   function buildEvCellHtml(s) {
@@ -511,7 +509,7 @@
     }
     if (s.breakEvenApplicants && s.breakEvenApplicants > 0) {
       return `
-        <span class="cell-sub">待輸入人數</span>
+        <span class="cell-sub">待公布人數</span>
         <div class="cell-sub">兩平 &le; ${(s.breakEvenApplicants / 10000).toFixed(1)}萬人</div>
       `;
     }
@@ -547,7 +545,7 @@
     if (!s.hasMarketPrice) {
       return '<span class="cell-sub">待輸入市價</span>';
     }
-    return '<span class="cell-sub">待輸入人數</span>';
+    return '<span class="cell-sub">待公布人數</span>';
   }
 
   /**
@@ -658,7 +656,7 @@
       const spreadCellHtml = buildSpreadCellHtml(s);
 
       // Applicant count & win rate display
-      const appVal = s.effectiveApplicants > 0 ? s.effectiveApplicants : '';
+      const appValueHtml = buildApplicantValueHtml(s);
       const appSourceTag = buildAppSourceTagHtml(s);
 
       const winMetaHtml = buildWinCellMetaHtml(s);
@@ -737,16 +735,7 @@
           </td>
           <td class="num">
             <div class="inline-edit-wrap">
-              <input
-                type="number"
-                step="100"
-                min="0"
-                class="inline-input js-applicant-input"
-                data-id="${idEsc}"
-                placeholder="輸入申購人數"
-                value="${appVal}"
-                aria-label="${nameEsc} 申購人數"
-              />
+              <div data-cell-app="${idEsc}">${appValueHtml}</div>
               <span class="cell-sub">${appSourceTag}</span>
               <div data-cell-win="${idEsc}">${winMetaHtml}</div>
             </div>
@@ -859,17 +848,8 @@
               />
             </div>
             <div class="m-input-field">
-              <label>申購人數（${appSourceTag}）</label>
-              <input
-                type="number"
-                step="100"
-                min="0"
-                class="inline-input js-applicant-input"
-                data-id="${idEsc}"
-                placeholder="輸入申購人數"
-                value="${appVal}"
-                aria-label="${nameEsc} 申購人數（手機版）"
-              />
+              <label>真實申購人數（${appSourceTag}）</label>
+              <div class="m-app-value" data-cell-app="${idEsc}">${appValueHtml}</div>
               <div data-cell-win="${idEsc}">${winMetaHtml}</div>
             </div>
             <button type="button" class="btn btn-sm m-journal-btn js-add-journal" data-id="${idEsc}">
@@ -961,8 +941,8 @@
         document.getElementById('kpi-combo-ev').textContent = '輸入市價即可計算組合期望值與每萬元效率';
       }
     } else {
-      document.getElementById('kpi-combo-win').textContent = '待輸入人數';
-      document.getElementById('kpi-combo-ev').textContent = '所選標的尚無人數統計，可點「預估未開跑股人數」或手動輸入試算';
+      document.getElementById('kpi-combo-win').textContent = '待公布人數';
+      document.getElementById('kpi-combo-ev').textContent = '所選標的尚無真實申購人數（申購開始後次一交易日盤後公布）';
     }
 
     // Update KPI 4: Handling fees & All-win net profit
@@ -1293,14 +1273,6 @@
       inp.value = s.effectiveMarketPrice !== null && s.effectiveMarketPrice !== undefined ? s.effectiveMarketPrice : '';
     });
 
-    document.querySelectorAll('.js-applicant-input').forEach((inp) => {
-      if (inp === document.activeElement) return;
-      const id = inp.getAttribute('data-id');
-      const s = byId.get(id);
-      if (!s) return;
-      inp.value = s.effectiveApplicants > 0 ? s.effectiveApplicants : '';
-    });
-
     renderCapitalPlanner(computed);
   }
 
@@ -1325,33 +1297,6 @@
       all.slice(0, 3).forEach((s) => state.selectedIds.add(s.id));
     }
     saveSelectedIds();
-    renderAll();
-  }
-
-  /**
-   * Rough applicant estimator for stocks WITHOUT any real count yet (not started / day 1).
-   * Calibrated on recent real final counts (e.g. 碩禾 42k profit/8萬本金 → 17.8萬件, 天二 21k → 8.8萬件,
-   * 耐特 12.7k/6萬 → 4.8萬件, 貝爾威勒 94k/45萬 → 約 1.8萬件):
-   *   est ≈ 3.6 × 帳面價差 × 本金門檻係數，高本金（> 10 萬）以平方反比大幅過濾散戶。
-   * Never overrides official TWSE counts or real market daily cumulative counts.
-   */
-  function estimateApplicantsForStock(s) {
-    const lock = s.lockAmount > 0 ? s.lockAmount : 100000;
-    const capitalFactor = lock > 100000
-      ? Math.pow(100000 / lock, 2)
-      : Math.min(1.4, Math.pow(100000 / lock, 0.2));
-    if (s.hasMarketPrice && s.spreadPct <= 0) return 3000;
-    const profitBasis = s.hasMarketPrice ? Math.max(0, s.grossProfit || 0) : 10000;
-    const raw = 3.6 * profitBasis * capitalFactor;
-    return Math.round(Math.max(3000, Math.min(250000, raw)) / 1000) * 1000;
-  }
-
-  function applySmartApplicantEstimate() {
-    const computed = getComputedStocks();
-    for (const s of computed) {
-      if (s.isCancelled || s.baseApplicants > 0) continue;
-      state.applicantOverrides.set(s.id, estimateApplicantsForStock(s));
-    }
     renderAll();
   }
 
@@ -1680,7 +1625,6 @@
       }
 
       // Render snapshot immediately so page is instant, then overlay real-time browser quotes
-      state.initializedApplicantEst = true;
       statusText.textContent = `已載入名單 (${snapTime})，正在更新即時報價...`;
       renderAll();
 
@@ -1928,25 +1872,6 @@
       document.getElementById('planner-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
 
-    // Applicant Simulation Presets
-    document.getElementById('btn-sim-smart').addEventListener('click', applySmartApplicantEstimate);
-    document.getElementById('btn-sim-80k').addEventListener('click', () => {
-      for (const s of getComputedStocks()) {
-        if (!s.isCancelled && s.baseApplicants === 0) state.applicantOverrides.set(s.id, 80000);
-      }
-      renderAll();
-    });
-    document.getElementById('btn-sim-180k').addEventListener('click', () => {
-      for (const s of getComputedStocks()) {
-        if (!s.isCancelled && s.officialApplicants === 0) state.applicantOverrides.set(s.id, 180000);
-      }
-      renderAll();
-    });
-    document.getElementById('btn-sim-reset').addEventListener('click', () => {
-      state.applicantOverrides.clear();
-      renderAll();
-    });
-
     // Select-all visible checkbox (Desktop table header + Mobile bar)
     const handleSelectAllVisible = (checked) => {
       const visible = filterStocks(getComputedStocks()).filter((s) => !s.isCancelled);
@@ -1993,20 +1918,6 @@
         } else {
           const val = Number(raw);
           if (Number.isFinite(val) && val >= 0) state.priceOverrides.set(id, val);
-        }
-        refreshCalculationsKeepFocus();
-        return;
-      }
-
-      const appInput = e.target.closest('.js-applicant-input');
-      if (appInput) {
-        const id = appInput.getAttribute('data-id');
-        const raw = appInput.value.trim();
-        if (raw === '') {
-          state.applicantOverrides.delete(id);
-        } else {
-          const val = Math.max(0, Math.round(Number(raw)));
-          if (Number.isFinite(val)) state.applicantOverrides.set(id, val);
         }
         refreshCalculationsKeepFocus();
       }
