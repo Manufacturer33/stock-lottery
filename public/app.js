@@ -316,15 +316,50 @@
       holidays: state.holidays
     });
 
-    const trackById = new Map();
+    // Group overlapping/colliding intervals [depositDate, effectiveReleaseDate)
+    // Connected components: prev.effectiveReleaseDate <= next.depositDate means NO collision.
+    const scheduledItems = [];
     for (const tr of (schedule.tracks || [])) {
-      const colorSlot = ((tr.trackIndex - 1) % 5) + 1;
       for (const item of tr.items) {
-        trackById.set(item.id, {
-          trackIndex: tr.trackIndex,
-          colorSlot,
-          itemCount: tr.items.length,
-          releaseDate: item.effectiveReleaseDate
+        scheduledItems.push(item);
+      }
+    }
+    scheduledItems.sort((a, b) => {
+      if (a.depositDate !== b.depositDate) return a.depositDate.localeCompare(b.depositDate);
+      return a.effectiveReleaseDate.localeCompare(b.effectiveReleaseDate);
+    });
+
+    const conflictGroups = [];
+    for (const item of scheduledItems) {
+      const lastGroup = conflictGroups[conflictGroups.length - 1];
+      if (!lastGroup || item.depositDate >= lastGroup.maxEnd) {
+        conflictGroups.push({
+          groupIndex: conflictGroups.length + 1,
+          colorSlot: (conflictGroups.length % 5) + 1,
+          items: [item],
+          minStart: item.depositDate,
+          maxEnd: item.effectiveReleaseDate
+        });
+      } else {
+        lastGroup.items.push(item);
+        if (item.effectiveReleaseDate > lastGroup.maxEnd) {
+          lastGroup.maxEnd = item.effectiveReleaseDate;
+        }
+      }
+    }
+
+    const groupById = new Map();
+    for (const g of conflictGroups) {
+      for (const item of g.items) {
+        const peerNames = g.items.filter((other) => other.id !== item.id).map((other) => other.name);
+        groupById.set(item.id, {
+          groupIndex: g.groupIndex,
+          colorSlot: g.colorSlot,
+          itemCount: g.items.length,
+          releaseDate: item.effectiveReleaseDate,
+          minStart: g.minStart,
+          maxEnd: g.maxEnd,
+          peerNames
         });
       }
     }
@@ -334,7 +369,8 @@
       activeStocks,
       expiredStocks,
       schedule,
-      trackById,
+      conflictGroups,
+      groupById,
       effectiveToday
     };
   }
@@ -878,15 +914,17 @@
       const isAlt = rowIdx % 2 === 1;
       rowIdx++;
       const disabledAttr = s.isCancelled ? 'disabled' : '';
-      const trackInfo = checked ? activePlan.trackById.get(s.id) : null;
-      const isExpiredChecked = checked && !trackInfo && !s.isCancelled;
+      const groupInfo = checked ? activePlan.groupById.get(s.id) : null;
+      const isExpiredChecked = checked && !groupInfo && !s.isCancelled;
       const rowClasses = [
         s.isCancelled ? 'is-cancelled' : '',
-        trackInfo ? `track-bg-${trackInfo.colorSlot}` : '',
+        groupInfo ? `track-bg-${groupInfo.colorSlot}` : '',
         isAlt ? 'row-alt' : ''
       ].filter(Boolean).join(' ');
-      const checkCellTitle = trackInfo
-        ? `第 ${trackInfo.trackIndex} 套資金池（共 ${trackInfo.itemCount} 檔共用同一套資金，${LotteryEngine.formatShortDate(trackInfo.releaseDate, false)} 釋放後自動消除底色）`
+      const checkCellTitle = groupInfo
+        ? (groupInfo.itemCount > 1
+            ? `資金撞期群 ${groupInfo.groupIndex}（與 ${groupInfo.peerNames.join('、')} 會卡到資金，${LotteryEngine.formatShortDate(groupInfo.releaseDate, false)} 釋放後自動消除底色）`
+            : `獨立資金期（未與其他勾選標的卡到資金，${LotteryEngine.formatShortDate(groupInfo.releaseDate, false)} 釋放後自動消除底色）`)
         : (isExpiredChecked ? '已過資金釋放日，底色已自動消除' : '勾選加入資金接力試算');
 
       const auctionSub = s.auctionAvgPrice
@@ -1257,7 +1295,7 @@
    */
   function renderCapitalPlanner(allStocks, plan) {
     const activePlan = plan || computeActiveCapitalPlan(allStocks);
-    const { selectedStocks, activeStocks, expiredStocks, schedule: result } = activePlan;
+    const { selectedStocks, activeStocks, expiredStocks, schedule: result, conflictGroups } = activePlan;
     const emptyEl = document.getElementById('planner-empty-state');
     const bodyEl = document.getElementById('planner-active-body');
     const legendEl = document.getElementById('planner-track-legend');
@@ -1331,14 +1369,18 @@
       }
     }
 
-    // Render color-coded track legend strip
+    // Render color-coded capital-collision legend strip
     if (legendEl) {
-      const chipsHtml = result.tracks.map((tr) => {
-        const slot = ((tr.trackIndex - 1) % 5) + 1;
-        const names = tr.items.map((it) => it.name).join(' ➔ ');
-        return `<span class="track-legend-chip track-chip-${slot}" title="第 ${tr.trackIndex} 套資金池（峰值 ${formatCompactTWD(tr.trackRequiredCapital)}）：${escapeHtml(names)}"><span class="track-dot track-dot-${slot}"></span>第${tr.trackIndex}套：${escapeHtml(names)}</span>`;
+      const chipsHtml = (conflictGroups || []).map((g) => {
+        const names = g.items.map((it) => it.name).join('、');
+        const rangeLabel = `${LotteryEngine.formatShortDate(g.minStart, false)}~${LotteryEngine.formatShortDate(g.maxEnd, false)}`;
+        const prefix = g.items.length > 1 ? `撞期 ${g.groupIndex}` : `獨立 ${g.groupIndex}`;
+        const tip = g.items.length > 1
+          ? `資金撞期群 ${g.groupIndex}（${rangeLabel}）：這 ${g.items.length} 檔鎖定期有重疊、會互相卡到資金`
+          : `獨立資金期（${rangeLabel}）：未與其他勾選標的卡到資金，${LotteryEngine.formatShortDate(g.maxEnd, false)} 釋放後自動消除底色`;
+        return `<span class="track-legend-chip track-chip-${g.colorSlot}" title="${escapeHtml(tip)}"><span class="track-dot track-dot-${g.colorSlot}"></span>${prefix}（${rangeLabel}）：${escapeHtml(names)}</span>`;
       }).join('');
-      legendEl.innerHTML = `<span class="track-legend-lbl">同底色＝共用同一套資金（過退款日自動消除）：</span>${chipsHtml}`;
+      legendEl.innerHTML = `<span class="track-legend-lbl">同底色＝資金撞期會卡到（過退款日自動消除）：</span>${chipsHtml}`;
       legendEl.hidden = false;
     }
 
