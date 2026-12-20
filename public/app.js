@@ -23,7 +23,7 @@
     maxBreakRiskPct: null,         // null (all) | 15 | 5
     sortKey: 'none',               // 'none' | 'ev' | 'eff'
     sortDir: 'desc',               // 'desc' | 'asc'
-    esbPriceBasis: 'latest',       // 'latest' (興櫃最後成交價) | 'avg' (興櫃加權均價)
+    esbPriceBasis: 'avg',          // 'avg' (興櫃加權均價，預設) | 'latest' (興櫃最後成交價)
     feeDiscount: 0.6,
     depositLeadDays: 1,            // 預設：扣款日前 1 天入帳
     accountCount: 1,
@@ -94,7 +94,9 @@
           if (Number(p.accountCount) >= 1 && Number(p.accountCount) <= 8) state.accountCount = Math.floor(Number(p.accountCount));
           if (typeof p.conservativeAllWin === 'boolean') state.conservativeAllWin = p.conservativeAllWin;
           if ([0.28, 0.38, 0.6, 1].includes(Number(p.feeDiscount))) state.feeDiscount = Number(p.feeDiscount);
-          if (p.esbPriceBasis === 'avg' || p.esbPriceBasis === 'latest') state.esbPriceBasis = p.esbPriceBasis;
+          if (p.esbBasisDefaultV2 === true && (p.esbPriceBasis === 'avg' || p.esbPriceBasis === 'latest')) {
+            state.esbPriceBasis = p.esbPriceBasis;
+          }
           if (p.maxBreakRiskPct === null || [5, 15].includes(Number(p.maxBreakRiskPct))) {
             state.maxBreakRiskPct = p.maxBreakRiskPct === null ? null : Number(p.maxBreakRiskPct);
           }
@@ -138,6 +140,7 @@
         conservativeAllWin: state.conservativeAllWin,
         feeDiscount: state.feeDiscount,
         esbPriceBasis: state.esbPriceBasis,
+        esbBasisDefaultV2: true,
         maxBreakRiskPct: state.maxBreakRiskPct,
         sortKey: state.sortKey,
         sortDir: state.sortDir,
