@@ -292,26 +292,33 @@
           <table id="lottery-table" class="lottery-table">
             <thead>
               <tr>
-                <th style="width: 42px; text-align: center;">
+                <th class="col-check">
                   <input id="check-visible-all" type="checkbox" class="row-check" title="全選或取消目前列表可申購標的" />
                 </th>
-                <th>股票 / 狀態</th>
-                <th>申購日期</th>
-                <th class="num sortable-th" id="th-sort-spread" title="即時市價對承銷價之帳面價差百分比與金額（點擊排序）">
-                  價差 <span id="spread-sort-indicator">⇅</span>
+                <th class="col-center">抽籤日期</th>
+                <th class="col-center">股票代號 名稱</th>
+                <th class="col-center">發行市場</th>
+                <th class="col-center">申購期間</th>
+                <th class="num">承銷價</th>
+                <th class="num">市價</th>
+                <th class="num">獲利</th>
+                <th class="num sortable-th" id="th-sort-spread" title="即時市價對承銷價之帳面報酬率（點擊排序）">
+                  報酬率(%) <span id="spread-sort-indicator">⇅</span>
                 </th>
-                <th class="num sortable-th" id="th-sort-win" title="依真實申購人數（證交所合格件或盤後累計筆數）計算之中籤率（點擊排序）">
-                  中籤率 <span id="win-sort-indicator">⇅</span>
+                <th class="num" title="抽籤後為證交所總合格件；申購期間為市場盤後累計申購筆數">申購人數</th>
+                <th class="num sortable-th" id="th-sort-win" title="依真實申購人數計算之中籤率（點擊排序）">
+                  中籤率(%) <span id="win-sort-indicator">⇅</span>
                 </th>
-                <th class="num sortable-th" id="th-sort-risk" title="依近3月實測日波動率與扣款至撥券交易日數估算之中籤破發機率（零漂移模型，點擊排序）">
-                  破發率 <span id="risk-sort-indicator">⇅</span>
+                <th class="num sortable-th" id="th-sort-risk" title="零漂移對數常態模型估算之中籤破發機率（點擊排序）">
+                  破發率(%) <span id="risk-sort-indicator">⇅</span>
                 </th>
-                <th class="num" style="width: 78px;">明細</th>
+                <th class="col-center">狀態</th>
+                <th class="col-expand" title="展開／收合詳細數據">明細</th>
               </tr>
             </thead>
             <tbody id="lottery-tbody">
               <tr>
-                <td colspan="7" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+                <td colspan="14" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
                   正在連線臺灣證券交易所與櫃買中心載入最新公開申購日程與即時報價...
                 </td>
               </tr>

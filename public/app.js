@@ -235,6 +235,8 @@
       btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
       if (btn.classList.contains('m-detail-toggle-btn')) {
         btn.textContent = willOpen ? '收合詳細數據 ▴' : '展開更多數據（時程・EV・本金・市價） ▾';
+      } else if (btn.classList.contains('btn-chevron-toggle')) {
+        btn.textContent = willOpen ? '▴' : '▾';
       } else {
         btn.textContent = willOpen ? '收合 ▴' : '展開 ▾';
       }
@@ -472,6 +474,75 @@
 
   function getSignalBadgeHtml(sig) {
     return `<span class="badge signal-${sig.level}" title="${escapeHtml(sig.reason)}">${escapeHtml(sig.label)}</span>`;
+  }
+
+  function formatSlashDate(iso) {
+    if (!iso || typeof iso !== 'string') return '—';
+    return iso.replace(/-/g, '/');
+  }
+
+  function formatShortMarketType(marketType) {
+    const raw = String(marketType || '').trim();
+    if (!raw) return '公開申購';
+    if (raw.includes('第一上市') && raw.includes('初上市')) return '初上市';
+    if (raw.includes('第一上櫃') && raw.includes('初上櫃')) return '初上櫃';
+    if (raw.includes('第一上市')) return '上市';
+    if (raw.includes('第一上櫃')) return '上櫃';
+    return raw;
+  }
+
+  function buildFlatMarketPriceHtml(s) {
+    if (!s.hasMarketPrice) return '<span class="flat-muted">-</span>';
+    return `<span class="flat-market-price mono">${fmtPrice.format(s.effectiveMarketPrice)}</span>`;
+  }
+
+  function buildFlatProfitHtml(s) {
+    if (!s.hasMarketPrice) return '<span class="flat-muted">-</span>';
+    const val = Math.round(s.grossProfit || 0);
+    const cls = val > 0 ? 'spread-positive' : (val < 0 ? 'spread-negative' : '');
+    return `<span class="mono ${cls}">${fmtInt.format(val)}</span>`;
+  }
+
+  function buildFlatSpreadPctHtml(s) {
+    if (!s.hasMarketPrice) return '<span class="flat-muted">-</span>';
+    const cls = s.spreadPct > 0 ? 'spread-positive' : (s.spreadPct < 0 ? 'spread-negative' : '');
+    return `<span class="mono ${cls}">${s.spreadPct.toFixed(1)}%</span>`;
+  }
+
+  function buildFlatWinRateHtml(s) {
+    if (s.winRatePct !== null && s.winRatePct !== undefined) {
+      return `<span class="mono flat-win-val">${s.winRatePct}%</span>`;
+    }
+    return '<span class="flat-muted">-</span>';
+  }
+
+  function buildFlatRiskHtml(s) {
+    if (s.breakBelowProbPct !== null && s.breakBelowProbPct !== undefined) {
+      const icon = s.breakRiskLevel === 'high' ? '⚠ ' : '';
+      const cls = s.breakRiskLevel === 'high'
+        ? 'flat-risk-high'
+        : (s.breakRiskLevel === 'moderate' ? 'flat-risk-mid' : 'flat-risk-low');
+      const tip = `零漂移對數常態模型：以${s.volSource} 日波動 ${s.dailyVolPct}%、扣款至撥券 ${s.holdTradingDays} 交易日（期間 ±${s.periodVolPct}%）估算`;
+      return `<span class="mono ${cls}" title="${escapeHtml(tip)}">${icon}${s.breakBelowProbPct}%</span>`;
+    }
+    return '<span class="flat-muted">-</span>';
+  }
+
+  function buildFlatStatusHtml(s) {
+    if (s.isCustom) return '<span class="st-upcoming">自訂</span>';
+    if (s.isCancelled) return '<span class="st-done">已取消</span>';
+    switch (s.status) {
+      case 'open':
+        return '<span class="st-open">申購中</span>';
+      case 'upcoming':
+        return '<span class="st-upcoming">即將申購</span>';
+      case 'pending_draw':
+        return '<span class="st-closed" title="申購已截止，待抽籤">已截止</span>';
+      case 'drawn_pending_list':
+        return '<span class="st-done" title="已抽籤，待撥券">已抽籤</span>';
+      default:
+        return '<span class="st-done">已截止</span>';
+    }
   }
 
   function buildPrimarySpreadHtml(s, compact = false) {
@@ -728,7 +799,7 @@
     if (visible.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="7" style="text-align: center; padding: 2.2rem; color: var(--text-muted);">
+          <td colspan="14" style="text-align: center; padding: 2.2rem; color: var(--text-muted);">
             沒有符合目前篩選條件的股票標的，請切換上方篩選標籤或清空搜尋關鍵字。
           </td>
         </tr>
@@ -748,14 +819,19 @@
 
     const rowParts = [];
     const cardParts = [];
+    let rowIdx = 0;
 
     for (const s of visible) {
       const checked = state.selectedIds.has(s.id);
       const isExpanded = state.expandedStockIds.has(s.id);
+      const isAlt = rowIdx % 2 === 1;
+      rowIdx++;
       const disabledAttr = s.isCancelled ? 'disabled' : '';
       const rowClasses = [
         checked ? 'is-selected' : '',
-        s.isCancelled ? 'is-cancelled' : ''
+        s.isCancelled ? 'is-cancelled' : '',
+        s.status === 'open' ? 'is-open-row' : '',
+        isAlt ? 'row-alt' : ''
       ].filter(Boolean).join(' ');
 
       const auctionSub = s.auctionAvgPrice
@@ -820,9 +896,41 @@
         ? `<span class="cell-sub">承銷券商：${escapeHtml(s.underwriter)}</span>`
         : '<span class="cell-sub">點擊整列皆可展開／收合明細</span>';
 
+      const drawSlash = formatSlashDate(s.drawDate);
+      const shortMarket = formatShortMarketType(s.marketType);
+      const lotsCount = (s.subShares || 1000) / 1000;
+      const offerTitleParts = [`承銷價 $${fmtPrice.format(s.offerPrice || 0)}`, `申購 ${sharesLabel}`, `總承銷 ${fmtInt.format(s.quotaCount)} 張`];
+      if (s.isPriceProvisional) offerTitleParts.push('暫定價');
+      else if (s.provisionalPrice && s.actualPrice && s.provisionalPrice !== s.actualPrice) {
+        offerTitleParts.push(`原暫定 $${fmtPrice.format(s.provisionalPrice)}`);
+      }
+      if (s.auctionAvgPrice) offerTitleParts.push(`競拍均 $${fmtPrice.format(s.auctionAvgPrice)}`);
+      else if (s.auctionFloorPrice) offerTitleParts.push(`底價 $${fmtPrice.format(s.auctionFloorPrice)}`);
+      const offerTitle = offerTitleParts.join('｜');
+
+      let appTitle = '尚未開跑';
+      if (s.officialApplicants > 0) appTitle = '證交所抽籤日最終合格件數';
+      else if (s.interimApplicants > 0) {
+        appTitle = (s.status === 'pending_draw' || s.interimApplicantsNote === '已截止')
+          ? '3 日截止累計申購筆數'
+          : '截至前一交易日盤後累計筆數';
+      } else if (s.status === 'open') {
+        appTitle = '首日尚無統計';
+      }
+
+      const flatPriceHtml = buildFlatMarketPriceHtml(s);
+      const flatProfitHtml = buildFlatProfitHtml(s);
+      const flatSpreadPctHtml = buildFlatSpreadPctHtml(s);
+      const flatWinHtml = buildFlatWinRateHtml(s);
+      const flatRiskHtml = buildFlatRiskHtml(s);
+      const flatStatusHtml = buildFlatStatusHtml(s);
+      const mobilePriceLine = s.hasMarketPrice
+        ? `承銷 $${fmtPrice.format(s.offerPrice || 0)} → 市價 <span class="flat-market-price">$${fmtPrice.format(s.effectiveMarketPrice)}</span>`
+        : `承銷 $${fmtPrice.format(s.offerPrice || 0)} → <span class="flat-muted">暫無市價</span>`;
+
       rowParts.push(`
         <tr class="stock-main-row ${rowClasses} ${isExpanded ? 'is-detail-open' : ''}" data-row-id="${idEsc}">
-          <td style="text-align: center;">
+          <td class="col-check">
             <input
               type="checkbox"
               class="row-check js-stock-check"
@@ -832,43 +940,32 @@
               ${disabledAttr}
             />
           </td>
-          <td>
-            <div class="stock-cell-top">
-              <span class="stock-code">${codeEsc}</span>
-              <span class="stock-name">${nameEsc}</span>
-            </div>
-            <div class="stock-tags">
-              ${getStatusBadgeHtml(s)}
-              <span data-cell-signal="${idEsc}">${getSignalBadgeHtml(s.signal)}</span>
-              <span class="cell-sub">${escapeHtml(s.marketType || '公開申購')}</span>
-            </div>
+          <td class="col-center mono">${drawSlash}</td>
+          <td class="col-stock" title="${codeEsc} ${nameEsc}">
+            <span class="flat-stock-title">${codeEsc} ${nameEsc}</span>
           </td>
-          <td>
-            <div class="sub-date-main mono ${s.status === 'open' ? 'is-open-now' : ''}">
-              ${startShort} ~ <strong>${endShort}</strong>
-            </div>
-            <div class="cell-sub mono">抽籤 ${drawShort}</div>
-          </td>
-          <td class="num" data-cell-spread="${idEsc}">
-            ${primarySpreadHtml}
-          </td>
-          <td class="num" data-cell-win="${idEsc}">
-            ${primaryWinHtml}
-          </td>
-          <td class="num" data-cell-risk="${idEsc}">
-            ${primaryRiskHtml}
-          </td>
-          <td class="num">
+          <td class="col-center">${escapeHtml(shortMarket)}</td>
+          <td class="col-center mono ${s.status === 'open' ? 'flat-open-dates' : ''}">${startShort}~${endShort}</td>
+          <td class="num mono" title="${escapeHtml(offerTitle)}">${fmtPrice.format(s.offerPrice || 0)}${lotsCount > 1 ? `<span class="flat-lot-tag" title="每人申購 ${lotsCount} 張">×${lotsCount}</span>` : ''}</td>
+          <td class="num" data-cell-market-price="${idEsc}" title="${escapeHtml(priceSourceLabel)}">${flatPriceHtml}</td>
+          <td class="num" data-cell-profit="${idEsc}">${flatProfitHtml}</td>
+          <td class="num" data-cell-spread-pct="${idEsc}">${flatSpreadPctHtml}</td>
+          <td class="num mono" title="${escapeHtml(appTitle)}">${s.effectiveApplicants > 0 ? fmtInt.format(s.effectiveApplicants) : '<span class="flat-muted">-</span>'}</td>
+          <td class="num" data-cell-win="${idEsc}">${flatWinHtml}</td>
+          <td class="num" data-cell-risk="${idEsc}">${flatRiskHtml}</td>
+          <td class="col-center">${flatStatusHtml}</td>
+          <td class="col-expand">
             <button
               type="button"
-              class="btn btn-sm btn-detail-toggle js-toggle-detail"
+              class="btn-chevron-toggle js-toggle-detail"
               data-id="${idEsc}"
               aria-expanded="${isExpanded ? 'true' : 'false'}"
-            >${isExpanded ? '收合 ▴' : '展開 ▾'}</button>
+              aria-label="展開 ${codeEsc} ${nameEsc} 詳細數據"
+            >${isExpanded ? '▴' : '▾'}</button>
           </td>
         </tr>
         <tr class="detail-row ${isExpanded ? 'is-open' : ''}" data-detail-row="${idEsc}" ${isExpanded ? '' : 'hidden'}>
-          <td colspan="7">
+          <td colspan="14">
             <div class="stock-detail-panel">
               <div class="detail-grid">
                 <div class="detail-card">
@@ -887,7 +984,7 @@
                   <div class="detail-kv-list">
                     <div class="detail-kv">
                       <span class="detail-k">承銷價 / 張數</span>
-                      <span class="detail-v mono"><strong>$${fmtPrice.format(s.offerPrice || 0)}</strong>（${sharesLabel}） ${offerTag}</span>
+                      <span class="detail-v mono"><strong>$${fmtPrice.format(s.offerPrice || 0)}</strong> · 申購 ${sharesLabel} · 總承銷 ${fmtInt.format(s.quotaCount)} 張 ${offerTag}</span>
                     </div>
                     <div class="detail-kv">
                       <span class="detail-k">目前市價（可微調）</span>
@@ -916,7 +1013,11 @@
                   </div>
                 </div>
                 <div class="detail-card">
-                  <div class="detail-card-title">進階指標與人數</div>
+                  <div class="detail-card-title">進階指標與建議</div>
+                  <div class="detail-signal-row">
+                    <span class="detail-k">決策建議：</span>
+                    <span data-cell-signal="${idEsc}">${getSignalBadgeHtml(s.signal)}</span>
+                  </div>
                   <div class="detail-metrics-pair">
                     <div class="detail-mini-box">
                       <span class="detail-k">期望值 (EV)</span>
@@ -978,6 +1079,8 @@
               <div class="cell-sub">抽 ${drawShort}</div>
             </div>
           </div>
+
+          <div class="m-price-line mono" data-cell-mobile-price="${idEsc}">${mobilePriceLine}</div>
 
           <div class="m-hero-grid">
             <div class="m-hero-box">
@@ -1468,11 +1571,34 @@
     const computed = getComputedStocks();
     const byId = new Map(computed.map((s) => [s.id, s]));
 
-    document.querySelectorAll('[data-cell-spread]').forEach((cell) => {
-      const id = cell.getAttribute('data-cell-spread');
+    document.querySelectorAll('[data-cell-market-price]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-market-price');
       const s = byId.get(id);
       if (!s) return;
-      cell.innerHTML = buildPrimarySpreadHtml(s, false);
+      cell.innerHTML = buildFlatMarketPriceHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-profit]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-profit');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = buildFlatProfitHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-spread-pct]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-spread-pct');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = buildFlatSpreadPctHtml(s);
+    });
+
+    document.querySelectorAll('[data-cell-mobile-price]').forEach((cell) => {
+      const id = cell.getAttribute('data-cell-mobile-price');
+      const s = byId.get(id);
+      if (!s) return;
+      cell.innerHTML = s.hasMarketPrice
+        ? `承銷 $${fmtPrice.format(s.offerPrice || 0)} → 市價 <span class="flat-market-price">$${fmtPrice.format(s.effectiveMarketPrice)}</span>`
+        : `承銷 $${fmtPrice.format(s.offerPrice || 0)} → <span class="flat-muted">暫無市價</span>`;
     });
 
     document.querySelectorAll('[data-cell-spread-compact]').forEach((cell) => {
@@ -1486,7 +1612,7 @@
       const id = cell.getAttribute('data-cell-win');
       const s = byId.get(id);
       if (!s) return;
-      cell.innerHTML = buildPrimaryWinRateHtml(s, false);
+      cell.innerHTML = buildFlatWinRateHtml(s);
     });
 
     document.querySelectorAll('[data-cell-win-compact]').forEach((cell) => {
@@ -1507,7 +1633,7 @@
       const id = cell.getAttribute('data-cell-risk');
       const s = byId.get(id);
       if (!s) return;
-      cell.innerHTML = buildPrimaryRiskHtml(s, false);
+      cell.innerHTML = buildFlatRiskHtml(s);
     });
 
     document.querySelectorAll('[data-cell-risk-compact]').forEach((cell) => {
