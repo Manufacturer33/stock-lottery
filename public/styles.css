@@ -1563,11 +1563,6 @@ body {
   padding: 1rem 1.1rem;
 }
 
-.cal-section-primary {
-  border-color: var(--brand-primary);
-  background: var(--bg-selected-row);
-}
-
 .cal-section-head {
   display: flex;
   align-items: center;
@@ -1582,17 +1577,6 @@ body {
   color: var(--text-primary);
 }
 
-.cal-step-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  background: var(--brand-soft);
-  color: var(--brand-text);
-}
-
 .cal-section-desc {
   margin: 0 0 0.75rem;
   font-size: 0.81rem;
@@ -1600,14 +1584,6 @@ body {
   color: var(--text-secondary);
 }
 
-.cal-action-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.55rem;
-  align-items: center;
-}
-
-.cal-action-row a.btn,
 .cal-group-card a.btn {
   text-decoration: none;
 }

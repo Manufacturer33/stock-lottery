@@ -1589,31 +1589,6 @@
   }
 
   /**
-   * Export selected stocks to iCalendar (.ics) file with notification at 12:00 PM on final subscription day (endDate)
-   */
-  function exportSelectedToICS() {
-    const computed = getComputedStocks().filter((s) => state.selectedIds.has(s.id) && !s.isCancelled);
-    if (computed.length === 0) {
-      window.alert('請先勾選至少 1 檔股票再匯出行事曆！');
-      return;
-    }
-
-    const icsContent = LotteryEngine.buildLotteryCalendarICS(computed, {
-      accountCount: state.accountCount
-    });
-
-    const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `taiwan-stock-lottery-${state.todayTW}.ics`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }
-
-  /**
    * Open Batch Add-to-Calendar Modal grouping all checked stocks by final subscription date (endDate)
    */
   function openCalendarModal() {
@@ -1627,7 +1602,6 @@
     const modal = document.getElementById('calendar-modal');
     const titleEl = document.getElementById('cal-modal-title');
     const subEl = document.getElementById('cal-modal-sub');
-    const icsCountEl = document.getElementById('cal-modal-ics-count');
     const hintEl = document.getElementById('cal-gcal-hint');
     const groupsEl = document.getElementById('cal-google-groups');
 
@@ -1636,15 +1610,14 @@
     subEl.textContent = groups.length === 1
       ? `所有勾選標的皆於 ${groups[0].shortDate} 截止，已合併為 1 則中午 12:00 推播提醒（含即時查詢網址）`
       : `分布於 ${groups.length} 個最後申購日，同日標的已自動合併為中午 12:00 提醒（含即時查詢網址）`;
-    icsCountEl.textContent = String(selectedStocks.length);
 
     if (groups.length === 0) {
-      hintEl.textContent = '目前勾選的標的缺少最後申購日資訊，請改用上方 .ics 匯出或補齊日期。';
+      hintEl.textContent = '目前勾選的標的缺少最後申購日資訊，無法建立行事曆提醒。';
       groupsEl.innerHTML = '';
     } else {
       hintEl.textContent = groups.length === 1
         ? `您勾選的 ${selectedStocks.length} 檔股票都在同一天截止，已自動打包成 1 則提醒，點一次即可全部加入 Google 行事曆：`
-        : `您勾選的 ${selectedStocks.length} 檔股票分布於 ${groups.length} 個截止日；同日已自動合併，或直接用上方「方式一」一鍵匯入全部日期：`;
+        : `您勾選的 ${selectedStocks.length} 檔股票分布於 ${groups.length} 個截止日，同日標的已自動合併，點擊即可直接加入 Google 行事曆：`;
 
       groupsEl.innerHTML = groups.map((grp) => {
         const isPast = state.todayTW && grp.endDate < state.todayTW;
@@ -2013,7 +1986,6 @@
     // Batch Add to Calendar Modal (Planner header + Sticky bar + Modal controls)
     document.getElementById('btn-open-calendar').addEventListener('click', openCalendarModal);
     document.getElementById('btn-sticky-calendar').addEventListener('click', openCalendarModal);
-    document.getElementById('btn-download-batch-ics').addEventListener('click', exportSelectedToICS);
     document.getElementById('btn-close-cal-modal').addEventListener('click', closeCalendarModal);
     document.getElementById('calendar-modal').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) closeCalendarModal();
